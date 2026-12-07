@@ -12,6 +12,12 @@ const POWER_NOISE = 0.002; // 0.2%
 const HR_SMOOTHING = 0.05;
 
 export type TestDeviceState = {
+  /** "erg": power follows target; "sim": a virtual rider reacting to the gradient */
+  mode: "erg" | "sim";
+  /** Base effort of the simulated rider in SIM mode, W */
+  effort: number;
+  /** Gradient (%) the trainer is simulating */
+  grade: number;
   resistance: number;
   power: number;
   speed: number;
@@ -37,6 +43,9 @@ export function createTestDevice(): Device {
 export const testDeviceSimulator = fromCallback(
   ({ sendBack, receive }: { sendBack: (event: any) => void; receive: (cb: (event: any) => void) => void }) => {
     const state: TestDeviceState = {
+      mode: "erg",
+      effort: 200,
+      grade: 0,
       resistance: 0,
       power: 0,
       speed: 0,
@@ -49,7 +58,13 @@ export const testDeviceSimulator = fromCallback(
 
     receive((event: any) => {
       if (event.type === "SET_RESISTANCE") {
+        state.mode = "erg";
         state.resistance = event.value;
+      } else if (event.type === "SET_SIMULATION") {
+        state.mode = "sim";
+        state.grade = event.grade;
+      } else if (event.type === "TEST_SET_EFFORT") {
+        state.effort = Math.max(0, event.watts);
       }
     });
 
@@ -61,11 +76,16 @@ export const testDeviceSimulator = fromCallback(
     });
 
     const interval = setInterval(() => {
-      const effort = Math.min(1, Math.max(0, state.resistance / MAX_POWER));
+      // In SIM mode a real rider pushes harder uphill and eases off downhill.
+      const target =
+        state.mode === "sim"
+          ? state.effort * Math.max(0.15, 1 + state.grade * 0.06)
+          : state.resistance;
+      const effort = Math.min(1, Math.max(0, target / MAX_POWER));
 
-      // Power: based on resistance target with 2% random deviance
+      // Power: based on target with 2% random deviance
       const noise = 1 + (Math.random() - 0.5) * 20 * POWER_NOISE;
-      state.power = Math.max(0, Math.round(state.resistance * noise));
+      state.power = Math.max(0, Math.round(target * noise));
 
       // Speed: proportional to effort, 0 km/h -> 65 km/h
       state.speed = Math.round(effort * MAX_SPEED * 100) / 100;
@@ -77,8 +97,13 @@ export const testDeviceSimulator = fromCallback(
       );
       state.heartRate = Math.max(MIN_HR, Math.min(MAX_HR, state.heartRate));
 
-      // Cadence: proportional to effort, 0-120 RPM
-      state.cadence = Math.round(effort * 120);
+      // Cadence: SIM riders spin ~90 rpm, dropping on steep climbs
+      state.cadence =
+        state.mode === "sim"
+          ? state.power > 20
+            ? Math.round(Math.max(60, 92 - state.grade * 2.5))
+            : 0
+          : Math.round(effort * 120);
 
       sendBack({
         type: "VALUES_UPDATED",

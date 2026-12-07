@@ -246,6 +246,8 @@ type WorkoutContext = {
   countdownStartedAt: number | null;
   rampStartedAt: number | null;
   zeroOutputSince: number | null;
+  /** When false the workout doesn't drive the trainer (SIM mode instead) */
+  ergEnabled: boolean;
 };
 
 // ---------------------------------------------------------------------------
@@ -270,7 +272,30 @@ type WorkoutEvent =
   | { type: "GENERATE_TCX" }
   | { type: "TCX_READY"; tcx: string }
   | { type: "ADD_POINT"; point: Partial<Point> }
-  | { type: "SET_FTP"; ftp: number };
+  | { type: "SET_FTP"; ftp: number }
+  | { type: "SET_ERG"; enabled: boolean };
+
+// ---------------------------------------------------------------------------
+// Trainer control
+// ---------------------------------------------------------------------------
+
+/**
+ * ERG mode: ask the trainer to hold `watts`. Skipped when ERG is disabled —
+ * e.g. riding a workout in the game world with resistance following the road.
+ */
+function sendTargetPower(
+  self: { system: AnyActorRef["system"] },
+  context: WorkoutContext,
+  watts: number
+) {
+  if (!context.ergEnabled) return;
+  try {
+    const devicesActor = self.system.get("devices") as AnyActorRef | undefined;
+    devicesActor?.send({ type: "SET_TARGET_POWER", watts: Math.round(watts) });
+  } catch {
+    // devices actor not available
+  }
+}
 
 // ---------------------------------------------------------------------------
 // Invoked actors
@@ -423,8 +448,12 @@ export const workoutMachine = setup({
     countdownStartedAt: null,
     rampStartedAt: null,
     zeroOutputSince: null,
+    ergEnabled: true,
   },
   on: {
+    SET_ERG: {
+      actions: assign({ ergEnabled: ({ event }) => event.enabled }),
+    },
     ADD_POINT: {
       actions: assign({
         temporaryValues: ({ context, event }) => {
@@ -632,20 +661,7 @@ export const workoutMachine = setup({
                     },
                   }),
                   ({ context, self }) => {
-                    try {
-                      const devicesActor = self.system.get("devices") as
-                        | AnyActorRef
-                        | undefined;
-                      if (devicesActor) {
-                        devicesActor.send({
-                          type: "WRITE_COMMAND",
-                          command: "setTargetResistanceLevel",
-                          value: context.ftp * 0.2,
-                        });
-                      }
-                    } catch {
-                      // devices actor not available
-                    }
+                    sendTargetPower(self, context, context.ftp * 0.2);
                   },
                 ],
               },
@@ -681,20 +697,7 @@ export const workoutMachine = setup({
                   ({ context, self }) => {
                     const targetPower = selectTargetPower(context);
                     if (targetPower === null) return;
-                    try {
-                      const devicesActor = self.system.get("devices") as
-                        | AnyActorRef
-                        | undefined;
-                      if (devicesActor) {
-                        devicesActor.send({
-                          type: "WRITE_COMMAND",
-                          command: "setTargetResistanceLevel",
-                          value: targetPower,
-                        });
-                      }
-                    } catch {
-                      // devices actor not available
-                    }
+                    sendTargetPower(self, context, targetPower);
                   },
                   ({ context }) => {
                     const avgPower = (iv: Interval) =>
@@ -742,20 +745,7 @@ export const workoutMachine = setup({
               actions: [
                 assign({ lastTickAt: () => null, zeroOutputSince: () => null }),
                 ({ context, self }) => {
-                  try {
-                    const devicesActor = self.system.get("devices") as
-                      | AnyActorRef
-                      | undefined;
-                    if (devicesActor) {
-                      devicesActor.send({
-                        type: "WRITE_COMMAND",
-                        command: "setTargetResistanceLevel",
-                        value: context.ftp * 0.2,
-                      });
-                    }
-                  } catch {
-                    // devices actor not available
-                  }
+                  sendTargetPower(self, context, context.ftp * 0.2);
                 },
               ],
             },
@@ -765,20 +755,7 @@ export const workoutMachine = setup({
           on: {
             TICK: {
               actions: ({ context, self }) => {
-                try {
-                  const devicesActor = self.system.get("devices") as
-                    | AnyActorRef
-                    | undefined;
-                  if (devicesActor) {
-                    devicesActor.send({
-                      type: "WRITE_COMMAND",
-                      command: "setTargetResistanceLevel",
-                      value: context.ftp * 0.2,
-                    });
-                  }
-                } catch {
-                  // devices actor not available
-                }
+                sendTargetPower(self, context, context.ftp * 0.2);
               },
             },
             RESUME: {
@@ -794,20 +771,7 @@ export const workoutMachine = setup({
           on: {
             TICK: {
               actions: ({ context, self }) => {
-                try {
-                  const devicesActor = self.system.get("devices") as
-                    | AnyActorRef
-                    | undefined;
-                  if (devicesActor) {
-                    devicesActor.send({
-                      type: "WRITE_COMMAND",
-                      command: "setTargetResistanceLevel",
-                      value: context.ftp * 0.2,
-                    });
-                  }
-                } catch {
-                  // devices actor not available
-                }
+                sendTargetPower(self, context, context.ftp * 0.2);
               },
             },
             PAUSE: {
@@ -817,20 +781,7 @@ export const workoutMachine = setup({
                   countdownStartedAt: () => null,
                 }),
                 ({ context, self }) => {
-                  try {
-                    const devicesActor = self.system.get("devices") as
-                      | AnyActorRef
-                      | undefined;
-                    if (devicesActor) {
-                      devicesActor.send({
-                        type: "WRITE_COMMAND",
-                        command: "setTargetResistanceLevel",
-                        value: context.ftp * 0.2,
-                      });
-                    }
-                  } catch {
-                    // devices actor not available
-                  }
+                  sendTargetPower(self, context, context.ftp * 0.2);
                 },
               ],
             },
@@ -858,20 +809,7 @@ export const workoutMachine = setup({
                 const resistance =
                   pauseResistance +
                   (targetPower - pauseResistance) * progress;
-                try {
-                  const devicesActor = self.system.get("devices") as
-                    | AnyActorRef
-                    | undefined;
-                  if (devicesActor) {
-                    devicesActor.send({
-                      type: "WRITE_COMMAND",
-                      command: "setTargetResistanceLevel",
-                      value: resistance,
-                    });
-                  }
-                } catch {
-                  // devices actor not available
-                }
+                sendTargetPower(self, context, resistance);
               },
             },
             PAUSE: {
@@ -882,20 +820,7 @@ export const workoutMachine = setup({
                   rampStartedAt: () => null,
                 }),
                 ({ context, self }) => {
-                  try {
-                    const devicesActor = self.system.get("devices") as
-                      | AnyActorRef
-                      | undefined;
-                    if (devicesActor) {
-                      devicesActor.send({
-                        type: "WRITE_COMMAND",
-                        command: "setTargetResistanceLevel",
-                        value: context.ftp * 0.2,
-                      });
-                    }
-                  } catch {
-                    // devices actor not available
-                  }
+                  sendTargetPower(self, context, context.ftp * 0.2);
                 },
               ],
             },
@@ -1227,3 +1152,9 @@ export function selectCountdownStartedAt(
 
 export type WorkoutMachine = typeof workoutMachine;
 export type WorkoutActorRef = ActorRefFrom<typeof workoutMachine>;
+
+export function selectErgEnabled(
+  snapshot: SnapshotFrom<typeof workoutMachine>
+): boolean {
+  return snapshot.context.ergEnabled;
+}

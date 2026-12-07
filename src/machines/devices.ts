@@ -281,6 +281,55 @@ const characteristicsById: Record<
         ],
         response: createFtmsResponse(0x05),
       },
+      setTargetPower: {
+        bufferSize: 3,
+        fields: [
+          { name: "opCode", format: "Uint8", getValue: () => 0x05 },
+          {
+            name: "targetPower",
+            format: "Int16",
+            getValue: (data: { watts: number }) => Math.round(data.watts),
+            littleEndian: true,
+          },
+        ],
+        response: createFtmsResponse(0x05),
+      },
+      setIndoorBikeSimulation: {
+        bufferSize: 7,
+        fields: [
+          { name: "opCode", format: "Uint8", getValue: () => 0x11 },
+          {
+            // 0.001 m/s resolution
+            name: "windSpeed",
+            format: "Int16",
+            getValue: (data: { windSpeed: number }) =>
+              Math.round(data.windSpeed * 1000),
+            littleEndian: true,
+          },
+          {
+            // 0.01 % resolution
+            name: "grade",
+            format: "Int16",
+            getValue: (data: { grade: number }) => Math.round(data.grade * 100),
+            littleEndian: true,
+          },
+          {
+            // 0.0001 resolution
+            name: "crr",
+            format: "Uint8",
+            getValue: (data: { crr: number }) =>
+              Math.max(0, Math.min(255, Math.round(data.crr * 10000))),
+          },
+          {
+            // 0.01 kg/m resolution
+            name: "cw",
+            format: "Uint8",
+            getValue: (data: { cw: number }) =>
+              Math.max(0, Math.min(255, Math.round(data.cw * 100))),
+          },
+        ],
+        response: createFtmsResponse(0x11),
+      },
       startOrResume: {
         bufferSize: 1,
         fields: [
@@ -460,6 +509,39 @@ function parseCharacteristicData(
   return Object.keys(values).length ? values : null;
 }
 
+/** Serialise an FTMS control point command into the bytes to write. */
+function encodeControlPointCommand(
+  command: string,
+  data: Record<string, any> = {}
+): DataView<ArrayBuffer> | null {
+  const charDescription = characteristicsById[
+    fitnessMachineControlPointCharacteristicId
+  ] as GattWriteCharacteristicInfo;
+  const commandDescription = charDescription.definition[command];
+  if (!commandDescription) return null;
+  const dataView = new DataView(new ArrayBuffer(commandDescription.bufferSize));
+  let offset = 0;
+  for (const field of commandDescription.fields) {
+    (dataView as any)[`set${field.format}`](
+      offset,
+      field.getValue(data),
+      field.littleEndian
+    );
+    offset += formatToSize[field.format];
+  }
+  return dataView;
+}
+
+export type SimulationParams = {
+  /** percent */
+  grade: number;
+  /** m/s */
+  windSpeed: number;
+  crr: number;
+  /** kg/m */
+  cw: number;
+};
+
 // ---------------------------------------------------------------------------
 // Types for the devices machine
 // ---------------------------------------------------------------------------
@@ -505,6 +587,12 @@ type DevicesEvent =
     data?: Record<string, any>;
   }
   | { type: "UPDATE_RESISTANCE"; value: number }
+  /** ERG mode: trainer holds this power regardless of cadence */
+  | { type: "SET_TARGET_POWER"; watts: number }
+  /** SIM mode: trainer resistance follows a virtual road */
+  | ({ type: "SET_SIMULATION" } & SimulationParams)
+  /** Test device only: the simulated rider's base effort */
+  | { type: "TEST_SET_EFFORT"; watts: number }
   | { type: "DISCONNECT" }
   | { type: "CONNECT_TEST" }
   | { type: "RECONNECT"; deviceId: string };
@@ -885,6 +973,95 @@ const bleWrite = fromPromise<void, WriteCommandInput>(async ({ input }) => {
 });
 
 // ---------------------------------------------------------------------------
+// Actor: serialised trainer control writes
+// ---------------------------------------------------------------------------
+
+/**
+ * GATT allows a single outstanding operation per characteristic, and
+ * trainers only care about the most recent target. This actor keeps exactly
+ * one write in flight and always sends the latest requested command —
+ * intermediate commands are dropped. If the trainer reports "control not
+ * permitted" we re-request control and retry.
+ */
+const trainerWriter = fromCallback<
+  DevicesEvent,
+  { characteristic: BluetoothRemoteGATTCharacteristic | null }
+>(({ input, receive }) => {
+  const { characteristic } = input;
+  if (!characteristic) return () => {};
+
+  let pending: DataView<ArrayBuffer> | null = null;
+  let lastWritten: DataView<ArrayBuffer> | null = null;
+  let busy = false;
+  let disposed = false;
+
+  const write = async (bytes: DataView<ArrayBuffer>) => {
+    try {
+      await characteristic.writeValueWithResponse(bytes);
+    } catch (error) {
+      console.log("Trainer write failed:", error);
+    }
+  };
+
+  let lastWrittenAt = 0;
+  const sameBytes = (a: DataView, b: DataView) => {
+    if (a.byteLength !== b.byteLength) return false;
+    for (let i = 0; i < a.byteLength; i += 1) {
+      if (a.getUint8(i) !== b.getUint8(i)) return false;
+    }
+    return true;
+  };
+
+  const flush = async () => {
+    if (busy || disposed) return;
+    busy = true;
+    while (pending && !disposed) {
+      const next = pending;
+      pending = null;
+      // Identical commands are only re-sent as a periodic keep-alive.
+      if (lastWritten && sameBytes(next, lastWritten) && Date.now() - lastWrittenAt < 3000) {
+        continue;
+      }
+      await write(next);
+      lastWritten = next;
+      lastWrittenAt = Date.now();
+    }
+    busy = false;
+  };
+
+  const onIndication = (event: Event) => {
+    const value = (event.target as any).value as DataView;
+    if (value.byteLength < 3 || value.getUint8(0) !== 0x80) return;
+    const result = value.getUint8(2);
+    if (result === 0x05 && lastWritten) {
+      // Control not permitted (e.g. trainer was reset) — take control again.
+      const retry = lastWritten;
+      pending = pending ?? retry;
+      lastWritten = null;
+      write(new DataView(new Uint8Array([0x00]).buffer)).then(flush);
+    }
+  };
+  characteristic.addEventListener("characteristicvaluechanged", onIndication);
+
+  receive((event) => {
+    let bytes: DataView<ArrayBuffer> | null = null;
+    if (event.type === "SET_TARGET_POWER") {
+      bytes = encodeControlPointCommand("setTargetPower", { watts: event.watts });
+    } else if (event.type === "SET_SIMULATION") {
+      bytes = encodeControlPointCommand("setIndoorBikeSimulation", event);
+    }
+    if (!bytes) return;
+    pending = bytes;
+    flush();
+  });
+
+  return () => {
+    disposed = true;
+    characteristic.removeEventListener("characteristicvaluechanged", onIndication);
+  };
+});
+
+// ---------------------------------------------------------------------------
 // The devices machine
 // ---------------------------------------------------------------------------
 
@@ -900,6 +1077,7 @@ export const devicesMachine = setup({
     bleWrite,
     testDeviceSimulator,
     checkSavedDevices,
+    trainerWriter,
   },
   actions: {
     addDevice: assign({
@@ -1106,19 +1284,30 @@ export const devicesMachine = setup({
       },
     },
     connected: {
-      invoke: {
-        id: "characteristicListener",
-        src: "characteristicListener",
-        input: ({ event }) => {
-          // The event here is the done event from bleDiscovery or bleReconnect
-          const output = (event as any).output as DiscoveryResult;
-          return {
-            services: output.services,
-            deviceId: output.device.id,
-          };
+      invoke: [
+        {
+          id: "characteristicListener",
+          src: "characteristicListener",
+          input: ({ event }) => {
+            // The event here is the done event from bleDiscovery or bleReconnect
+            const output = (event as any).output as DiscoveryResult;
+            return {
+              services: output.services,
+              deviceId: output.device.id,
+            };
+          },
         },
-      },
+        {
+          id: "trainerWriter",
+          src: "trainerWriter",
+          input: ({ context }) => ({
+            characteristic: context._controlPointCharacteristic,
+          }),
+        },
+      ],
       on: {
+        SET_TARGET_POWER: { actions: sendTo("trainerWriter", ({ event }) => event) },
+        SET_SIMULATION: { actions: sendTo("trainerWriter", ({ event }) => event) },
         VALUES_UPDATED: {
           actions: {
             type: "updateValues",
@@ -1236,6 +1425,18 @@ export const devicesMachine = setup({
               0,
           })),
         },
+        SET_TARGET_POWER: {
+          actions: sendTo("testDeviceSimulator", ({ event }) => ({
+            type: "SET_RESISTANCE",
+            value: event.watts,
+          })),
+        },
+        SET_SIMULATION: {
+          actions: sendTo("testDeviceSimulator", ({ event }) => event),
+        },
+        TEST_SET_EFFORT: {
+          actions: sendTo("testDeviceSimulator", ({ event }) => event),
+        },
         UPDATE_RESISTANCE: {
           actions: [
             assign({
@@ -1283,3 +1484,12 @@ export const selectSavedDevices = (snapshot: DevicesSnapshot): SavedDevice[] =>
 export const selectShowTestDevice = (snapshot: DevicesSnapshot): boolean =>
   process.env.NODE_ENV !== "production" &&
   !snapshot.context.devicesById[TEST_DEVICE_ID];
+
+/** True when a connected trainer accepts resistance / ERG commands. */
+export const selectCanControlTrainer = (snapshot: DevicesSnapshot): boolean =>
+  snapshot.matches("testConnected") ||
+  (snapshot.matches("connected") &&
+    snapshot.context._controlPointCharacteristic !== null);
+
+export const selectIsTestDevice = (snapshot: DevicesSnapshot): boolean =>
+  snapshot.matches("testConnected");

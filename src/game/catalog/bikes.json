@@ -1,0 +1,1404 @@
+{
+  "$comment": "Bike inventory: every planned and built bike. `realBrand`/`realModel` are INTERNAL ONLY (licensing swap) and must never be shown to players. status: built | planned. priority 0 = house bikes, 1 = initial set, 2+ = later waves. colorways: preset paints {id, name, frame, accent} (more slots allowed per design); the first is the default. customPaint: buying arbitrary colours with in-game currency (not live yet).",
+  "version": 1,
+  "customPaint": {
+    "enabled": false,
+    "currency": "coins",
+    "price": 500
+  },
+  "brands": [
+    {
+      "id": "cycloop",
+      "name": "Cycloop Originals",
+      "wordmark": {
+        "case": "lower",
+        "weight": 800,
+        "italic": false,
+        "tracking": 0.02,
+        "feel": "rounded friendly sans"
+      },
+      "signature": []
+    },
+    {
+      "id": "canopy",
+      "name": "Canopy",
+      "realBrand": "Canyon",
+      "wordmark": {
+        "case": "upper",
+        "weight": 700,
+        "italic": false,
+        "tracking": 0.18,
+        "feel": "wide, widely spaced geometric caps"
+      },
+      "signature": [
+        "integrated one-piece aero cockpit",
+        "compact sloping top tube",
+        "dropped seatstays"
+      ]
+    },
+    {
+      "id": "spatialized",
+      "name": "Spatialized",
+      "realBrand": "Specialized",
+      "wordmark": {
+        "case": "upper",
+        "weight": 800,
+        "italic": true,
+        "tracking": 0.0,
+        "feel": "bold slanted caps, tight"
+      },
+      "signature": [
+        "dropped seatstays",
+        "slim round-ish tubes",
+        "short head tube with integrated stem"
+      ]
+    },
+    {
+      "id": "torq",
+      "name": "Torq",
+      "realBrand": "Trek",
+      "wordmark": {
+        "case": "upper",
+        "weight": 900,
+        "italic": false,
+        "tracking": 0.04,
+        "feel": "heavy squared caps"
+      },
+      "signature": [
+        "IsoSpeed-style seat-tube decoupler bump",
+        "kammtail tubes",
+        "long stem"
+      ]
+    },
+    {
+      "id": "glint",
+      "name": "Glint",
+      "realBrand": "Giant",
+      "wordmark": {
+        "case": "upper",
+        "weight": 800,
+        "italic": false,
+        "tracking": 0.06,
+        "feel": "bold industrial caps"
+      },
+      "signature": [
+        "steeply sloping compact top tube",
+        "thick asymmetric down tube"
+      ]
+    },
+    {
+      "id": "swatt",
+      "name": "Swatt",
+      "realBrand": "Scott",
+      "wordmark": {
+        "case": "upper",
+        "weight": 800,
+        "italic": true,
+        "tracking": 0.02,
+        "feel": "aggressive italic caps"
+      },
+      "signature": [
+        "very deep kammtail down tube",
+        "integrated cockpit",
+        "dropped stays"
+      ]
+    },
+    {
+      "id": "carronade",
+      "name": "Carronade",
+      "realBrand": "Cannondale",
+      "wordmark": {
+        "case": "lower",
+        "weight": 800,
+        "italic": true,
+        "tracking": 0.0,
+        "feel": "heavy slanted lowercase"
+      },
+      "signature": [
+        "very thin dropped seatstays",
+        "slim tapered tubes",
+        "subtle aero D-shaped seat tube"
+      ]
+    },
+    {
+      "id": "rove",
+      "name": "Rove",
+      "realBrand": "Rose",
+      "wordmark": {
+        "case": "upper",
+        "weight": 700,
+        "italic": false,
+        "tracking": 0.25,
+        "feel": "thin-to-medium caps, very wide spacing"
+      },
+      "signature": [
+        "deep slim aero tubes",
+        "straight top tube",
+        "integrated cockpit"
+      ]
+    },
+    {
+      "id": "cortex",
+      "name": "Cortex",
+      "realBrand": "Cervélo",
+      "wordmark": {
+        "case": "lower",
+        "weight": 700,
+        "italic": false,
+        "tracking": 0.0,
+        "feel": "clean lowercase with an accent mark"
+      },
+      "signature": [
+        "squared-oval tubes",
+        "wheel-hugging curved seat tube",
+        "dropped stays"
+      ]
+    },
+    {
+      "id": "pinoli",
+      "name": "Pinoli",
+      "realBrand": "Pinarello",
+      "wordmark": {
+        "case": "upper",
+        "weight": 700,
+        "italic": true,
+        "tracking": 0.04,
+        "feel": "tall italic serif"
+      },
+      "signature": [
+        "wavy fork blades and stays",
+        "asymmetric chainstays",
+        "flat-topped tubes"
+      ]
+    },
+    {
+      "id": "brc",
+      "name": "BRC",
+      "realBrand": "BMC",
+      "wordmark": {
+        "case": "upper",
+        "weight": 900,
+        "italic": false,
+        "tracking": 0.12,
+        "feel": "compact technical initials"
+      },
+      "signature": [
+        "sharp angular tube junctions",
+        "stays meeting the seat tube low",
+        "faceted look"
+      ]
+    },
+    {
+      "id": "collina",
+      "name": "Collina",
+      "realBrand": "Colnago",
+      "wordmark": {
+        "case": "upper",
+        "weight": 800,
+        "italic": false,
+        "tracking": 0.08,
+        "feel": "classic Italian block caps"
+      },
+      "signature": [
+        "lug-like junction collars",
+        "straight classic profile"
+      ]
+    },
+    {
+      "id": "banchi",
+      "name": "Banchi",
+      "realBrand": "Bianchi",
+      "wordmark": {
+        "case": "upper",
+        "weight": 700,
+        "italic": false,
+        "tracking": 0.1,
+        "feel": "heritage serif caps"
+      },
+      "signature": [
+        "straight classic tubes",
+        "countervail-style detailing"
+      ]
+    },
+    {
+      "id": "orbit",
+      "name": "Orbit",
+      "realBrand": "Orbea",
+      "wordmark": {
+        "case": "lower",
+        "weight": 700,
+        "italic": false,
+        "tracking": 0.02,
+        "feel": "round modern lowercase"
+      },
+      "signature": [
+        "slim modern tubes",
+        "dropped seatstays"
+      ]
+    },
+    {
+      "id": "vector",
+      "name": "Vector",
+      "realBrand": "Factor",
+      "wordmark": {
+        "case": "upper",
+        "weight": 800,
+        "italic": false,
+        "tracking": 0.14,
+        "feel": "sharp geometric caps"
+      },
+      "signature": [
+        "twin-blade split stem/bar",
+        "flared head tube"
+      ]
+    }
+  ],
+  "models": [
+    {
+      "id": "road-endurance",
+      "brand": "cycloop",
+      "name": "Domestique",
+      "category": "road",
+      "archetype": "road-endurance",
+      "status": "built",
+      "priority": 0,
+      "colorways": [
+        { "id": "blue", "name": "Cycloop Blue", "frame": "#2563eb", "accent": "#f8fafc" },
+        { "id": "chalk", "name": "Chalk & Cherry", "frame": "#ece7dc", "accent": "#d6304a" },
+        { "id": "forest", "name": "Forest Run", "frame": "#1f5c46", "accent": "#f2c14e" },
+        { "id": "midnight", "name": "Midnight", "frame": "#1e2235", "accent": "#38bdf8" }
+      ]
+    },
+    {
+      "id": "aero-slipstream",
+      "brand": "cycloop",
+      "name": "Slipstream",
+      "category": "aero",
+      "archetype": "aero-slipstream",
+      "status": "built",
+      "priority": 0,
+      "colorways": [
+        { "id": "red", "name": "Race Red", "frame": "#dc2626", "accent": "#f8fafc" },
+        { "id": "stealth", "name": "Stealth", "frame": "#22252b", "accent": "#ef4444" },
+        { "id": "volt", "name": "Volt", "frame": "#d4f034", "accent": "#18181b" },
+        { "id": "ice", "name": "Ice Blue", "frame": "#e0f2fe", "accent": "#1d4ed8" },
+        { "id": "sunset", "name": "Sunset", "frame": "#f97316", "accent": "#3b0764" }
+      ]
+    },
+    {
+      "id": "road-mountain-goat",
+      "brand": "cycloop",
+      "name": "Mountain Goat",
+      "category": "road",
+      "archetype": "road-mountain-goat",
+      "status": "built",
+      "priority": 0,
+      "colorways": [
+        { "id": "cream", "name": "Alpine Cream", "frame": "#ebe5d6", "accent": "#e4572e" },
+        { "id": "celeste", "name": "Celeste", "frame": "#7fd1c0", "accent": "#1f2937" },
+        { "id": "plum", "name": "Plum Climb", "frame": "#6b2d5c", "accent": "#f4c95d" },
+        { "id": "slate", "name": "Slate", "frame": "#475569", "accent": "#facc15" }
+      ]
+    },
+    {
+      "id": "tt-guillotine",
+      "brand": "cycloop",
+      "name": "Guillotine",
+      "category": "tt",
+      "archetype": "tt-guillotine",
+      "status": "built",
+      "priority": 0,
+      "colorways": [
+        { "id": "yellow", "name": "Maillot Jaune", "frame": "#facc15", "accent": "#111827" },
+        { "id": "carbon", "name": "Raw Carbon", "frame": "#1f2128", "accent": "#facc15" },
+        { "id": "arc", "name": "Arc White", "frame": "#f1f5f9", "accent": "#e11d48" },
+        { "id": "cobalt", "name": "Cobalt", "frame": "#1d4ed8", "accent": "#f8fafc" }
+      ]
+    },
+    {
+      "id": "track-pista",
+      "brand": "cycloop",
+      "name": "Fixed Idea",
+      "category": "track",
+      "archetype": "track-pista",
+      "status": "built",
+      "priority": 0,
+      "colorways": [
+        { "id": "teal", "name": "Velodrome Teal", "frame": "#1e6f6a", "accent": "#f2c14e" },
+        { "id": "pink", "name": "Track Pink", "frame": "#f472b6", "accent": "#111827" },
+        { "id": "white", "name": "Boards White", "frame": "#f5f5f4", "accent": "#0ea5e9" },
+        { "id": "oxblood", "name": "Oxblood", "frame": "#7f1d1d", "accent": "#e5e7eb" }
+      ]
+    },
+    {
+      "id": "gravel-wanderer",
+      "brand": "cycloop",
+      "name": "Wanderlust",
+      "category": "gravel",
+      "archetype": "gravel-wanderer",
+      "status": "built",
+      "priority": 0,
+      "colorways": [
+        { "id": "sage", "name": "Sage", "frame": "#6f8f5e", "accent": "#e8a33d" },
+        { "id": "sand", "name": "Desert Sand", "frame": "#c9a77a", "accent": "#2f3e46" },
+        { "id": "rust", "name": "Rust Trail", "frame": "#a2482b", "accent": "#f1e3c6" },
+        { "id": "dusk", "name": "Dusk Blue", "frame": "#3e5c76", "accent": "#f4a259" }
+      ]
+    },
+    {
+      "id": "cx-mudslinger",
+      "brand": "cycloop",
+      "name": "Mudslinger",
+      "category": "cyclocross",
+      "archetype": "cx-mudslinger",
+      "status": "built",
+      "priority": 0,
+      "colorways": [
+        { "id": "orange", "name": "Mud Orange", "frame": "#f97316", "accent": "#1e3a8a" },
+        { "id": "mint", "name": "Mint Mud", "frame": "#6ee7b7", "accent": "#1f2937" },
+        { "id": "black", "name": "Barrier Black", "frame": "#18181b", "accent": "#f97316" },
+        { "id": "lilac", "name": "Lilac", "frame": "#a78bfa", "accent": "#fef3c7" }
+      ]
+    },
+    {
+      "id": "mtb-xc-hardtail",
+      "brand": "cycloop",
+      "name": "Ridgeline",
+      "category": "mtb",
+      "archetype": "mtb-xc-hardtail",
+      "status": "built",
+      "priority": 0,
+      "colorways": [
+        { "id": "sky", "name": "Sky", "frame": "#0ea5e9", "accent": "#f8fafc" },
+        { "id": "lime", "name": "Lime Line", "frame": "#84cc16", "accent": "#1f2937" },
+        { "id": "granite", "name": "Granite", "frame": "#57534e", "accent": "#f97316" },
+        { "id": "berry", "name": "Berry", "frame": "#be185d", "accent": "#fde68a" }
+      ]
+    },
+    {
+      "id": "mtb-trail-fs",
+      "brand": "cycloop",
+      "name": "Switchback",
+      "category": "mtb",
+      "archetype": "mtb-trail-fs",
+      "status": "built",
+      "priority": 0,
+      "colorways": [
+        { "id": "violet", "name": "Violet Acid", "frame": "#7c3aed", "accent": "#a3e635" },
+        { "id": "moss", "name": "Moss", "frame": "#3f6212", "accent": "#fbbf24" },
+        { "id": "raw", "name": "Raw Alloy", "frame": "#a8b0b8", "accent": "#ef4444" },
+        { "id": "teal", "name": "Deep Teal", "frame": "#115e59", "accent": "#fb7185" }
+      ]
+    },
+    {
+      "id": "classic-lugged-steel",
+      "brand": "cycloop",
+      "name": "Eroica",
+      "category": "classic",
+      "archetype": "classic-lugged-steel",
+      "status": "built",
+      "priority": 0,
+      "colorways": [
+        { "id": "racing-green", "name": "Racing Green", "frame": "#1f6b4f", "accent": "#efe2bf" },
+        { "id": "celeste", "name": "Celeste", "frame": "#8fd3c7", "accent": "#f5efe0" },
+        { "id": "burgundy", "name": "Burgundy", "frame": "#7a1f2b", "accent": "#e8d5a6" },
+        { "id": "navy", "name": "Navy & Gold", "frame": "#1e2a4a", "accent": "#d4a64a" },
+        { "id": "cream", "name": "Cream", "frame": "#efe6d0", "accent": "#b3262f" }
+      ]
+    },
+    {
+      "id": "touring-loaded",
+      "brand": "cycloop",
+      "name": "Packhorse",
+      "category": "touring",
+      "archetype": "touring-loaded",
+      "status": "built",
+      "priority": 0,
+      "colorways": [
+        { "id": "navy", "name": "Expedition Navy", "frame": "#25466e", "accent": "#e8a92a" },
+        { "id": "olive", "name": "Olive Drab", "frame": "#5b6a3a", "accent": "#f1e3c6" },
+        { "id": "brick", "name": "Brick", "frame": "#9c3d2e", "accent": "#f3e9d2" },
+        { "id": "stone", "name": "Stone", "frame": "#a8a29e", "accent": "#1e3a5f" }
+      ]
+    },
+    {
+      "id": "dutch-omafiets",
+      "brand": "cycloop",
+      "name": "Oma",
+      "category": "city",
+      "archetype": "dutch-omafiets",
+      "status": "built",
+      "priority": 0,
+      "colorways": [
+        { "id": "mint", "name": "Mint", "frame": "#7cc4ae", "accent": "#f4ecd8" },
+        { "id": "black", "name": "Classic Black", "frame": "#1c1c22", "accent": "#d9c7a2" },
+        { "id": "butter", "name": "Butter", "frame": "#f3d27a", "accent": "#4b3a2a" },
+        { "id": "rose", "name": "Rose", "frame": "#e8a6b4", "accent": "#fff7ed" }
+      ]
+    },
+    {
+      "id": "fat-snowmad",
+      "brand": "cycloop",
+      "name": "Snowmad",
+      "category": "fat",
+      "archetype": "fat-snowmad",
+      "status": "built",
+      "priority": 0,
+      "colorways": [
+        { "id": "orange", "name": "Blaze Orange", "frame": "#ff7a1a", "accent": "#22252b" },
+        { "id": "glacier", "name": "Glacier", "frame": "#cfe8f3", "accent": "#1e40af" },
+        { "id": "pine", "name": "Pine", "frame": "#1f4d3a", "accent": "#f97316" },
+        { "id": "ember", "name": "Ember", "frame": "#b91c1c", "accent": "#fde68a" }
+      ]
+    },
+    {
+      "id": "canopy-aerion",
+      "brand": "canopy",
+      "name": "Aerion",
+      "realModel": "Aeroad",
+      "category": "aero",
+      "role": "aero",
+      "archetype": "aero-slipstream",
+      "status": "built",
+      "priority": 1,
+      "signature": [
+        "integrated one-piece aero cockpit",
+        "compact sloping top tube",
+        "dropped seatstays"
+      ],
+      "colorways": [
+        { "id": "storm", "name": "Storm Blue", "frame": "#2c4a6b", "accent": "#f1f5f9" },
+        { "id": "stealth", "name": "Stealth", "frame": "#17181c", "accent": "#8b93a1" },
+        { "id": "glacier", "name": "Glacier Grey", "frame": "#aab4bd", "accent": "#1f2937" },
+        { "id": "lime", "name": "Lime Signal", "frame": "#b5d334", "accent": "#111827" },
+        { "id": "ember", "name": "Ember Red", "frame": "#b3261e", "accent": "#f8fafc" }
+      ]
+    },
+    {
+      "id": "canopy-ultra",
+      "brand": "canopy",
+      "name": "Ultra",
+      "realModel": "Ultimate",
+      "category": "road",
+      "role": "road",
+      "archetype": "road-mountain-goat",
+      "status": "built",
+      "priority": 1,
+      "signature": [
+        "integrated one-piece aero cockpit",
+        "compact sloping top tube",
+        "dropped seatstays"
+      ],
+      "colorways": [
+        { "id": "slate", "name": "Slate Blue", "frame": "#3a5068", "accent": "#e8edf2" },
+        { "id": "mint", "name": "Mint Breeze", "frame": "#9ed8c3", "accent": "#1f2937" },
+        { "id": "granite", "name": "Granite", "frame": "#6b7078", "accent": "#f4f4f5" },
+        { "id": "sunset", "name": "Sunset Orange", "frame": "#e8622c", "accent": "#111827" },
+        { "id": "stealth", "name": "Stealth", "frame": "#18191d", "accent": "#9ca3af" },
+        { "id": "chalk", "name": "Chalk & Rust", "frame": "#e9e9e4", "accent": "#c2410c" }
+      ]
+    },
+    {
+      "id": "canopy-endura",
+      "brand": "canopy",
+      "name": "Endura",
+      "realModel": "Endurace",
+      "category": "road",
+      "role": "endurance",
+      "archetype": "road-endurance",
+      "status": "planned",
+      "priority": 3,
+      "signature": [
+        "integrated one-piece aero cockpit",
+        "compact sloping top tube",
+        "dropped seatstays"
+      ],
+      "colorways": []
+    },
+    {
+      "id": "canopy-grain",
+      "brand": "canopy",
+      "name": "Grain",
+      "realModel": "Grail",
+      "category": "gravel",
+      "role": "gravel",
+      "archetype": "gravel-wanderer",
+      "status": "built",
+      "priority": 1,
+      "signature": [
+        "integrated one-piece aero cockpit",
+        "compact sloping top tube",
+        "dropped seatstays"
+      ],
+      "colorways": [
+        { "id": "moss", "name": "Moss", "frame": "#5b6b4e", "accent": "#e9d8b4" },
+        { "id": "dune", "name": "Dune", "frame": "#c8b28a", "accent": "#3b3a36" },
+        { "id": "basalt", "name": "Basalt", "frame": "#3f4347", "accent": "#e08a1e" },
+        { "id": "glacier", "name": "Glacier Mint", "frame": "#8fb9b0", "accent": "#1f2937" },
+        { "id": "rust", "name": "Rust Trail", "frame": "#9a4a2e", "accent": "#f3e8d2" }
+      ]
+    },
+    {
+      "id": "canopy-grizz",
+      "brand": "canopy",
+      "name": "Grizz",
+      "realModel": "Grizl",
+      "category": "gravel",
+      "role": "gravel",
+      "archetype": "gravel-wanderer",
+      "status": "planned",
+      "priority": 3,
+      "signature": [
+        "integrated one-piece aero cockpit",
+        "compact sloping top tube",
+        "dropped seatstays"
+      ],
+      "colorways": []
+    },
+    {
+      "id": "canopy-speedmar",
+      "brand": "canopy",
+      "name": "Speedmar",
+      "realModel": "Speedmax",
+      "category": "tt",
+      "role": "tt",
+      "archetype": "tt-guillotine",
+      "status": "planned",
+      "priority": 4,
+      "signature": [
+        "integrated one-piece aero cockpit",
+        "compact sloping top tube",
+        "dropped seatstays"
+      ],
+      "colorways": []
+    },
+    {
+      "id": "spatialized-tamarac",
+      "brand": "spatialized",
+      "name": "Tamarac",
+      "realModel": "Tarmac",
+      "category": "road",
+      "role": "road",
+      "archetype": "road-mountain-goat",
+      "status": "built",
+      "priority": 1,
+      "signature": [
+        "dropped seatstays",
+        "slim round-ish tubes",
+        "short head tube with integrated stem"
+      ],
+      "colorways": [
+        { "id": "glacier-pearl", "name": "Glacier Pearl", "frame": "#e9edf1", "accent": "#1d2330" },
+        { "id": "stealth-carbon", "name": "Stealth Carbon", "frame": "#1c1f26", "accent": "#9aa3ad" },
+        { "id": "ember-red", "name": "Ember Red", "frame": "#b3122b", "accent": "#f4f4f4" },
+        { "id": "deep-forest", "name": "Deep Forest", "frame": "#23443a", "accent": "#d9c38a" },
+        { "id": "teal-tint", "name": "Teal Tint", "frame": "#1f7a80", "accent": "#e8f5f2" },
+        { "id": "sunset-flake", "name": "Sunset Flake", "frame": "#e0662f", "accent": "#2a1c3a" }
+      ]
+    },
+    {
+      "id": "spatialized-aether",
+      "brand": "spatialized",
+      "name": "Aether",
+      "realModel": "Aethos",
+      "category": "road",
+      "role": "road",
+      "archetype": "road-mountain-goat",
+      "status": "planned",
+      "priority": 2,
+      "signature": [
+        "dropped seatstays",
+        "slim round-ish tubes",
+        "short head tube with integrated stem"
+      ],
+      "colorways": []
+    },
+    {
+      "id": "spatialized-rouleur",
+      "brand": "spatialized",
+      "name": "Rouleur",
+      "realModel": "Roubaix",
+      "category": "road",
+      "role": "endurance",
+      "archetype": "road-endurance",
+      "status": "planned",
+      "priority": 3,
+      "signature": [
+        "dropped seatstays",
+        "slim round-ish tubes",
+        "short head tube with integrated stem"
+      ],
+      "colorways": []
+    },
+    {
+      "id": "spatialized-diverse",
+      "brand": "spatialized",
+      "name": "Diverse",
+      "realModel": "Diverge",
+      "category": "gravel",
+      "role": "gravel",
+      "archetype": "gravel-wanderer",
+      "status": "planned",
+      "priority": 2,
+      "signature": [
+        "dropped seatstays",
+        "slim round-ish tubes",
+        "short head tube with integrated stem"
+      ],
+      "colorways": []
+    },
+    {
+      "id": "spatialized-allons",
+      "brand": "spatialized",
+      "name": "Allons",
+      "realModel": "Allez",
+      "category": "road",
+      "role": "road",
+      "archetype": "road-mountain-goat",
+      "status": "planned",
+      "priority": 3,
+      "signature": [
+        "dropped seatstays",
+        "slim round-ish tubes",
+        "short head tube with integrated stem"
+      ],
+      "colorways": []
+    },
+    {
+      "id": "spatialized-stiletto",
+      "brand": "spatialized",
+      "name": "Stiletto",
+      "realModel": "Shiv",
+      "category": "tt",
+      "role": "tt",
+      "archetype": "tt-guillotine",
+      "status": "planned",
+      "priority": 4,
+      "signature": [
+        "dropped seatstays",
+        "slim round-ish tubes",
+        "short head tube with integrated stem"
+      ],
+      "colorways": []
+    },
+    {
+      "id": "torq-madrone",
+      "brand": "torq",
+      "name": "Madrone",
+      "realModel": "Madone",
+      "category": "aero",
+      "role": "aero",
+      "archetype": "aero-slipstream",
+      "status": "built",
+      "priority": 1,
+      "signature": [
+        "IsoSpeed-style seat-tube decoupler bump",
+        "kammtail tubes",
+        "long stem"
+      ],
+      "colorways": [
+        { "id": "crimson-smoke", "name": "Crimson Smoke", "frame": "#8e1420", "accent": "#f1d2d6" },
+        { "id": "dark-star", "name": "Dark Star", "frame": "#23262e", "accent": "#d7263d" },
+        { "id": "ivory-era", "name": "Ivory Era", "frame": "#ece6da", "accent": "#6b4b2e" },
+        { "id": "azure-flash", "name": "Azure Flash", "frame": "#1f5fbf", "accent": "#f6f7f9" },
+        { "id": "hex-lime", "name": "Hex Lime", "frame": "#c9e638", "accent": "#1a1d24" },
+        { "id": "matte-graphite", "name": "Matte Graphite", "frame": "#4a4f58", "accent": "#ff7a1a" }
+      ]
+    },
+    {
+      "id": "torq-emonte",
+      "brand": "torq",
+      "name": "Emonte",
+      "realModel": "Émonda",
+      "category": "road",
+      "role": "road",
+      "archetype": "road-mountain-goat",
+      "status": "built",
+      "priority": 1,
+      "signature": [
+        "IsoSpeed-style seat-tube decoupler bump",
+        "kammtail tubes",
+        "long stem"
+      ],
+      "colorways": [
+        { "id": "climbers-blue", "name": "Climber's Blue", "frame": "#24489c", "accent": "#f2f4f7" },
+        { "id": "crimson", "name": "Crimson", "frame": "#8f1d2c", "accent": "#f1f3f5" },
+        { "id": "lithium-grey", "name": "Lithium Grey", "frame": "#8b929c", "accent": "#16181d" },
+        { "id": "era-white", "name": "Era White", "frame": "#efece4", "accent": "#9c2a2a" },
+        { "id": "gloss-black-gold", "name": "Gloss Black & Gold", "frame": "#15171c", "accent": "#c7a86b" },
+        { "id": "alpine-green", "name": "Alpine Green", "frame": "#2f5d46", "accent": "#e8d9a8" }
+      ]
+    },
+    {
+      "id": "torq-domino",
+      "brand": "torq",
+      "name": "Domino",
+      "realModel": "Domane",
+      "category": "road",
+      "role": "endurance",
+      "archetype": "road-endurance",
+      "status": "planned",
+      "priority": 3,
+      "signature": [
+        "IsoSpeed-style seat-tube decoupler bump",
+        "kammtail tubes",
+        "long stem"
+      ],
+      "colorways": []
+    },
+    {
+      "id": "torq-checkmate",
+      "brand": "torq",
+      "name": "Checkmate",
+      "realModel": "Checkpoint",
+      "category": "gravel",
+      "role": "gravel",
+      "archetype": "gravel-wanderer",
+      "status": "planned",
+      "priority": 2,
+      "signature": [
+        "IsoSpeed-style seat-tube decoupler bump",
+        "kammtail tubes",
+        "long stem"
+      ],
+      "colorways": []
+    },
+    {
+      "id": "torq-fast-notion",
+      "brand": "torq",
+      "name": "Fast Notion",
+      "realModel": "Speed Concept",
+      "category": "tt",
+      "role": "tt",
+      "archetype": "tt-guillotine",
+      "status": "planned",
+      "priority": 4,
+      "signature": [
+        "IsoSpeed-style seat-tube decoupler bump",
+        "kammtail tubes",
+        "long stem"
+      ],
+      "colorways": []
+    },
+    {
+      "id": "glint-tgr",
+      "brand": "glint",
+      "name": "TGR",
+      "realModel": "TCR",
+      "category": "road",
+      "role": "road",
+      "archetype": "road-mountain-goat",
+      "status": "built",
+      "priority": 1,
+      "signature": [
+        "steeply sloping compact top tube",
+        "thick asymmetric down tube"
+      ],
+      "colorways": [
+        { "id": "deep-sea", "name": "Deep Sea", "frame": "#0e2a47", "accent": "#41c7d8" },
+        { "id": "black-diamond", "name": "Black Diamond", "frame": "#121418", "accent": "#c8ccd2" },
+        { "id": "sea-sparkle", "name": "Sea Sparkle", "frame": "#127a86", "accent": "#f5d14a" },
+        { "id": "unicorn-white", "name": "Unicorn White", "frame": "#f1f0f4", "accent": "#7b5cff" },
+        { "id": "molten-orange", "name": "Molten Orange", "frame": "#e4572e", "accent": "#1b1b1f" },
+        { "id": "cold-iron", "name": "Cold Iron", "frame": "#5b6470", "accent": "#ffffff" }
+      ]
+    },
+    {
+      "id": "glint-propulse",
+      "brand": "glint",
+      "name": "Propulse",
+      "realModel": "Propel",
+      "category": "aero",
+      "role": "aero",
+      "archetype": "aero-slipstream",
+      "status": "planned",
+      "priority": 2,
+      "signature": [
+        "steeply sloping compact top tube",
+        "thick asymmetric down tube"
+      ],
+      "colorways": []
+    },
+    {
+      "id": "glint-deft",
+      "brand": "glint",
+      "name": "Deft",
+      "realModel": "Defy",
+      "category": "road",
+      "role": "endurance",
+      "archetype": "road-endurance",
+      "status": "planned",
+      "priority": 3,
+      "signature": [
+        "steeply sloping compact top tube",
+        "thick asymmetric down tube"
+      ],
+      "colorways": []
+    },
+    {
+      "id": "glint-revel",
+      "brand": "glint",
+      "name": "Revel",
+      "realModel": "Revolt",
+      "category": "gravel",
+      "role": "gravel",
+      "archetype": "gravel-wanderer",
+      "status": "planned",
+      "priority": 3,
+      "signature": [
+        "steeply sloping compact top tube",
+        "thick asymmetric down tube"
+      ],
+      "colorways": []
+    },
+    {
+      "id": "swatt-foyle",
+      "brand": "swatt",
+      "name": "Foyle",
+      "realModel": "Foil",
+      "category": "aero",
+      "role": "aero",
+      "archetype": "aero-slipstream",
+      "status": "built",
+      "priority": 1,
+      "signature": [
+        "very deep kammtail down tube",
+        "integrated cockpit",
+        "dropped stays"
+      ],
+      "colorways": [
+        { "id": "carbon-red", "name": "Carbon Red", "frame": "#1a1b20", "accent": "#e11d2a" },
+        { "id": "prism-teal", "name": "Prism Teal", "frame": "#1f8a8a", "accent": "#f8fafc" },
+        { "id": "white-ink", "name": "White Ink", "frame": "#f1f2f4", "accent": "#111827" },
+        { "id": "ultramarine", "name": "Ultramarine", "frame": "#1e3a8a", "accent": "#fde047" },
+        { "id": "solar", "name": "Solar Orange", "frame": "#f26b1d", "accent": "#111827" }
+      ]
+    },
+    {
+      "id": "swatt-adept",
+      "brand": "swatt",
+      "name": "Adept",
+      "realModel": "Addict",
+      "category": "road",
+      "role": "road",
+      "archetype": "road-mountain-goat",
+      "status": "planned",
+      "priority": 2,
+      "signature": [
+        "very deep kammtail down tube",
+        "integrated cockpit",
+        "dropped stays"
+      ],
+      "colorways": []
+    },
+    {
+      "id": "swatt-adept-gravel",
+      "brand": "swatt",
+      "name": "Adept Gravel",
+      "realModel": "Addict Gravel",
+      "category": "gravel",
+      "role": "gravel",
+      "archetype": "gravel-wanderer",
+      "status": "planned",
+      "priority": 3,
+      "signature": [
+        "very deep kammtail down tube",
+        "integrated cockpit",
+        "dropped stays"
+      ],
+      "colorways": []
+    },
+    {
+      "id": "swatt-prisma",
+      "brand": "swatt",
+      "name": "Prisma",
+      "realModel": "Plasma",
+      "category": "tt",
+      "role": "tt",
+      "archetype": "tt-guillotine",
+      "status": "planned",
+      "priority": 4,
+      "signature": [
+        "very deep kammtail down tube",
+        "integrated cockpit",
+        "dropped stays"
+      ],
+      "colorways": []
+    },
+    {
+      "id": "swatt-spire",
+      "brand": "swatt",
+      "name": "Spire",
+      "realModel": "Spark",
+      "category": "mtb",
+      "role": "mtb",
+      "archetype": "mtb-xc-hardtail",
+      "status": "planned",
+      "priority": 4,
+      "signature": [
+        "very deep kammtail down tube",
+        "integrated cockpit",
+        "dropped stays"
+      ],
+      "colorways": []
+    },
+    {
+      "id": "carronade-ultrasix-eva",
+      "brand": "carronade",
+      "name": "UltraSix EVA",
+      "realModel": "SuperSix EVO",
+      "category": "road",
+      "role": "road",
+      "archetype": "road-mountain-goat",
+      "status": "built",
+      "priority": 1,
+      "signature": [
+        "very thin dropped seatstays",
+        "slim tapered tubes",
+        "subtle aero D-shaped seat tube"
+      ],
+      "colorways": [
+        { "id": "black-volt", "name": "Black Volt", "frame": "#16181d", "accent": "#b7e219" },
+        { "id": "chalk", "name": "Chalk", "frame": "#e8e4d8", "accent": "#1f2937" },
+        { "id": "moss", "name": "Moss", "frame": "#4d6b3c", "accent": "#f1f5f9" },
+        { "id": "alpine", "name": "Alpine Blue", "frame": "#2b6cb0", "accent": "#f8fafc" },
+        { "id": "haze", "name": "Purple Haze", "frame": "#5b3b8c", "accent": "#f9a8d4" }
+      ]
+    },
+    {
+      "id": "carronade-synaptic",
+      "brand": "carronade",
+      "name": "Synaptic",
+      "realModel": "Synapse",
+      "category": "road",
+      "role": "endurance",
+      "archetype": "road-endurance",
+      "status": "planned",
+      "priority": 3,
+      "signature": [
+        "very thin dropped seatstays",
+        "slim tapered tubes",
+        "subtle aero D-shaped seat tube"
+      ],
+      "colorways": []
+    },
+    {
+      "id": "carronade-capstone",
+      "brand": "carronade",
+      "name": "Capstone",
+      "realModel": "Topstone",
+      "category": "gravel",
+      "role": "gravel",
+      "archetype": "gravel-wanderer",
+      "status": "planned",
+      "priority": 3,
+      "signature": [
+        "very thin dropped seatstays",
+        "slim tapered tubes",
+        "subtle aero D-shaped seat tube"
+      ],
+      "colorways": []
+    },
+    {
+      "id": "carronade-cast",
+      "brand": "carronade",
+      "name": "CAST",
+      "realModel": "CAAD",
+      "category": "road",
+      "role": "road",
+      "archetype": "road-mountain-goat",
+      "status": "planned",
+      "priority": 3,
+      "signature": [
+        "very thin dropped seatstays",
+        "slim tapered tubes",
+        "subtle aero D-shaped seat tube"
+      ],
+      "colorways": []
+    },
+    {
+      "id": "rove-xenon-aw",
+      "brand": "rove",
+      "name": "Xenon AW",
+      "realModel": "Xeon CW",
+      "category": "aero",
+      "role": "aero",
+      "archetype": "aero-slipstream",
+      "status": "built",
+      "priority": 1,
+      "signature": [
+        "deep slim aero tubes",
+        "straight top tube",
+        "integrated cockpit"
+      ],
+      "colorways": [
+        { "id": "night-red", "name": "Night Red", "frame": "#101114", "accent": "#e11d2e" },
+        { "id": "coral", "name": "Coral Blaze", "frame": "#f06b5b", "accent": "#111827" },
+        { "id": "midnight", "name": "Midnight Blue", "frame": "#1b2a4a", "accent": "#f8fafc" },
+        { "id": "pearl", "name": "Pearl White", "frame": "#eef0f2", "accent": "#111827" },
+        { "id": "graphite", "name": "Graphite Lime", "frame": "#3a3d42", "accent": "#a3e635" }
+      ]
+    },
+    {
+      "id": "rove-reveil",
+      "brand": "rove",
+      "name": "Reveil",
+      "realModel": "Reveal",
+      "category": "road",
+      "role": "road",
+      "archetype": "road-mountain-goat",
+      "status": "planned",
+      "priority": 2,
+      "signature": [
+        "deep slim aero tubes",
+        "straight top tube",
+        "integrated cockpit"
+      ],
+      "colorways": []
+    },
+    {
+      "id": "rove-backtrack",
+      "brand": "rove",
+      "name": "Backtrack",
+      "realModel": "Backroad",
+      "category": "gravel",
+      "role": "gravel",
+      "archetype": "gravel-wanderer",
+      "status": "planned",
+      "priority": 3,
+      "signature": [
+        "deep slim aero tubes",
+        "straight top tube",
+        "integrated cockpit"
+      ],
+      "colorways": []
+    },
+    {
+      "id": "cortex-z5",
+      "brand": "cortex",
+      "name": "Z5",
+      "realModel": "S5",
+      "category": "aero",
+      "role": "aero",
+      "archetype": "aero-slipstream",
+      "status": "built",
+      "priority": 1,
+      "signature": [
+        "squared-oval tubes",
+        "wheel-hugging curved seat tube",
+        "dropped stays"
+      ],
+      "colorways": [
+        { "id": "ember", "name": "Ember", "frame": "#c0301f", "accent": "#f5f5f4" },
+        { "id": "sapphire", "name": "Sapphire", "frame": "#1d3b6e", "accent": "#e5e7eb" },
+        { "id": "five-black", "name": "Five Black", "frame": "#121418", "accent": "#f8fafc" },
+        { "id": "dune", "name": "Dune", "frame": "#c8b48a", "accent": "#1f2937" },
+        { "id": "glacier", "name": "Glacier", "frame": "#e5eef3", "accent": "#0f172a" }
+      ]
+    },
+    {
+      "id": "cortex-k5",
+      "brand": "cortex",
+      "name": "K5",
+      "realModel": "R5",
+      "category": "road",
+      "role": "road",
+      "archetype": "road-mountain-goat",
+      "status": "planned",
+      "priority": 2,
+      "signature": [
+        "squared-oval tubes",
+        "wheel-hugging curved seat tube",
+        "dropped stays"
+      ],
+      "colorways": []
+    },
+    {
+      "id": "cortex-calabria",
+      "brand": "cortex",
+      "name": "Calabria",
+      "realModel": "Caledonia",
+      "category": "road",
+      "role": "endurance",
+      "archetype": "road-endurance",
+      "status": "planned",
+      "priority": 3,
+      "signature": [
+        "squared-oval tubes",
+        "wheel-hugging curved seat tube",
+        "dropped stays"
+      ],
+      "colorways": []
+    },
+    {
+      "id": "cortex-asprino",
+      "brand": "cortex",
+      "name": "Asprino",
+      "realModel": "Áspero",
+      "category": "gravel",
+      "role": "gravel",
+      "archetype": "gravel-wanderer",
+      "status": "planned",
+      "priority": 3,
+      "signature": [
+        "squared-oval tubes",
+        "wheel-hugging curved seat tube",
+        "dropped stays"
+      ],
+      "colorways": []
+    },
+    {
+      "id": "pinoli-doxa",
+      "brand": "pinoli",
+      "name": "Doxa",
+      "realModel": "Dogma",
+      "category": "road",
+      "role": "road",
+      "archetype": "road-mountain-goat",
+      "status": "built",
+      "priority": 1,
+      "signature": [
+        "wavy fork blades and stays",
+        "asymmetric chainstays",
+        "flat-topped tubes"
+      ],
+      "colorways": [
+        { "id": "midnight-flash", "name": "Midnight Flash", "frame": "#101826", "accent": "#3b82f6" },
+        { "id": "electric-orange", "name": "Electric Orange", "frame": "#ff5a1f", "accent": "#111827" },
+        { "id": "lagoon", "name": "Lagoon", "frame": "#0e7490", "accent": "#f8fafc" },
+        { "id": "rosso", "name": "Rosso", "frame": "#b91c1c", "accent": "#f8fafc" },
+        { "id": "pearl-gold", "name": "Pearl Gold", "frame": "#ecebe6", "accent": "#b8860b" },
+        { "id": "verde", "name": "Verde", "frame": "#14532d", "accent": "#facc15" }
+      ]
+    },
+    {
+      "id": "pinoli-gravil",
+      "brand": "pinoli",
+      "name": "Gravil",
+      "realModel": "Grevil",
+      "category": "gravel",
+      "role": "gravel",
+      "archetype": "gravel-wanderer",
+      "status": "planned",
+      "priority": 3,
+      "signature": [
+        "wavy fork blades and stays",
+        "asymmetric chainstays",
+        "flat-topped tubes"
+      ],
+      "colorways": []
+    },
+    {
+      "id": "pinoli-bolina",
+      "brand": "pinoli",
+      "name": "Bolina",
+      "realModel": "Bolide",
+      "category": "tt",
+      "role": "tt",
+      "archetype": "tt-guillotine",
+      "status": "planned",
+      "priority": 4,
+      "signature": [
+        "wavy fork blades and stays",
+        "asymmetric chainstays",
+        "flat-topped tubes"
+      ],
+      "colorways": []
+    },
+    {
+      "id": "brc-teamcraft",
+      "brand": "brc",
+      "name": "Teamcraft",
+      "realModel": "Teammachine",
+      "category": "road",
+      "role": "road",
+      "archetype": "road-mountain-goat",
+      "status": "planned",
+      "priority": 2,
+      "signature": [
+        "sharp angular tube junctions",
+        "stays meeting the seat tube low",
+        "faceted look"
+      ],
+      "colorways": []
+    },
+    {
+      "id": "brc-timecraft",
+      "brand": "brc",
+      "name": "Timecraft",
+      "realModel": "Timemachine",
+      "category": "tt",
+      "role": "tt",
+      "archetype": "tt-guillotine",
+      "status": "planned",
+      "priority": 4,
+      "signature": [
+        "sharp angular tube junctions",
+        "stays meeting the seat tube low",
+        "faceted look"
+      ],
+      "colorways": []
+    },
+    {
+      "id": "brc-roadcraft",
+      "brand": "brc",
+      "name": "Roadcraft",
+      "realModel": "Roadmachine",
+      "category": "road",
+      "role": "endurance",
+      "archetype": "road-endurance",
+      "status": "planned",
+      "priority": 3,
+      "signature": [
+        "sharp angular tube junctions",
+        "stays meeting the seat tube low",
+        "faceted look"
+      ],
+      "colorways": []
+    },
+    {
+      "id": "collina-w4rs",
+      "brand": "collina",
+      "name": "W4Rs",
+      "realModel": "V4Rs",
+      "category": "road",
+      "role": "road",
+      "archetype": "road-mountain-goat",
+      "status": "planned",
+      "priority": 2,
+      "signature": [
+        "lug-like junction collars",
+        "straight classic profile"
+      ],
+      "colorways": []
+    },
+    {
+      "id": "collina-k68",
+      "brand": "collina",
+      "name": "K68",
+      "realModel": "C68",
+      "category": "road",
+      "role": "road",
+      "archetype": "road-mountain-goat",
+      "status": "planned",
+      "priority": 3,
+      "signature": [
+        "lug-like junction collars",
+        "straight classic profile"
+      ],
+      "colorways": []
+    },
+    {
+      "id": "banchi-altre",
+      "brand": "banchi",
+      "name": "Altre",
+      "realModel": "Oltre",
+      "category": "aero",
+      "role": "aero",
+      "archetype": "aero-slipstream",
+      "status": "planned",
+      "priority": 2,
+      "signature": [
+        "straight classic tubes",
+        "countervail-style detailing"
+      ],
+      "colorways": []
+    },
+    {
+      "id": "banchi-superissima",
+      "brand": "banchi",
+      "name": "Superissima",
+      "realModel": "Specialissima",
+      "category": "road",
+      "role": "road",
+      "archetype": "road-mountain-goat",
+      "status": "planned",
+      "priority": 3,
+      "signature": [
+        "straight classic tubes",
+        "countervail-style detailing"
+      ],
+      "colorways": []
+    },
+    {
+      "id": "banchi-infinita",
+      "brand": "banchi",
+      "name": "Infinita",
+      "realModel": "Infinito",
+      "category": "road",
+      "role": "endurance",
+      "archetype": "road-endurance",
+      "status": "planned",
+      "priority": 3,
+      "signature": [
+        "straight classic tubes",
+        "countervail-style detailing"
+      ],
+      "colorways": []
+    },
+    {
+      "id": "orbit-orsa",
+      "brand": "orbit",
+      "name": "Orsa",
+      "realModel": "Orca",
+      "category": "road",
+      "role": "road",
+      "archetype": "road-mountain-goat",
+      "status": "planned",
+      "priority": 2,
+      "signature": [
+        "slim modern tubes",
+        "dropped seatstays"
+      ],
+      "colorways": []
+    },
+    {
+      "id": "orbit-terran",
+      "brand": "orbit",
+      "name": "Terran",
+      "realModel": "Terra",
+      "category": "gravel",
+      "role": "gravel",
+      "archetype": "gravel-wanderer",
+      "status": "planned",
+      "priority": 3,
+      "signature": [
+        "slim modern tubes",
+        "dropped seatstays"
+      ],
+      "colorways": []
+    },
+    {
+      "id": "vector-austro",
+      "brand": "vector",
+      "name": "Austro",
+      "realModel": "Ostro",
+      "category": "aero",
+      "role": "aero",
+      "archetype": "aero-slipstream",
+      "status": "planned",
+      "priority": 2,
+      "signature": [
+        "twin-blade split stem/bar",
+        "flared head tube"
+      ],
+      "colorways": []
+    },
+    {
+      "id": "vector-n2",
+      "brand": "vector",
+      "name": "N2",
+      "realModel": "O2",
+      "category": "road",
+      "role": "road",
+      "archetype": "road-mountain-goat",
+      "status": "planned",
+      "priority": 3,
+      "signature": [
+        "twin-blade split stem/bar",
+        "flared head tube"
+      ],
+      "colorways": []
+    }
+  ]
+}
