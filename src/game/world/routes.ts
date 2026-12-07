@@ -1,0 +1,639 @@
+import { wrap } from "../core/math";
+import { Route, type RoutePath } from "../core/route";
+import type { SegmentDefinition } from "../core/segments";
+import { LOOP_ROAD, type RoadNetwork } from "./roadNetwork";
+import { FARM_GRAVEL, HARBOUR_FRONT, JUNCTIONS, NORTH_ROAD } from "./routeRoads";
+
+/**
+ * Routes are data over the road graph (world/roadNetwork.ts): an ordered,
+ * closed walk through edges, each ridden in a direction. A route's centreline
+ * (the `Route` sampler riders, cameras and HUDs use) is assembled from those
+ * edges, so several routes can share roads — including the same road ridden
+ * the other way — and positions map between them through the shared edges.
+ *
+ * Every route has its own distance axis (0 = its start line) and its own
+ * timed segments, picked for the terrain in *its* direction of travel.
+ */
+
+/** One stretch of road: part (or all) of an edge, ridden one way. */
+export type RouteLeg = {
+  /** Road graph edge id. */
+  edge: string;
+  /** +1 = along the edge's sample order, −1 = against it. */
+  dir: 1 | -1;
+  /** Edge distance (m) the leg starts at; default: the edge's start (dir +1) or end (dir −1). */
+  from?: number;
+  /** Edge distance (m) the leg ends at; default: the other end (or once round, for a closed edge). */
+  to?: number;
+};
+
+export type RouteDefinition = {
+  id: string;
+  name: string;
+  description: string;
+  /** Closed loop through the road graph, in riding order. */
+  path: RouteLeg[];
+  /** The same roads the other way round (the U-turn target). */
+  oppositeId?: string;
+  /** This is the "other way round" of a course (UI: direction toggle, `&dir=reverse`). */
+  reverse?: boolean;
+  /** Timed segments in this route's distance axis (a function when derived from its built profile). */
+  segments: SegmentDefinition[] | ((route: Route, legs: BuiltLeg[]) => SegmentDefinition[]);
+};
+
+/** Sample step (m) of assembled routes. */
+const ROUTE_STEP = 2;
+
+/** Highest point, and the lowest point within 3 km before it — a lap's main climb. */
+export function findClimb(route: Route): { start: number; end: number } {
+  let summit = 0;
+  for (let i = 0; i < route.count; i += 1) {
+    if (route.elevations[i] > route.elevations[summit]) summit = i;
+  }
+  const window = Math.round(3000 / route.step);
+  let low = summit;
+  for (let k = 1; k < window; k += 1) {
+    const i = (summit - k + route.count) % route.count;
+    if (route.elevations[i] < route.elevations[low]) low = i;
+  }
+  return { start: low * route.step, end: summit * route.step };
+}
+
+export const ISLAND_LOOP_ID = "island-loop";
+export const ISLAND_LOOP_REVERSE_ID = "island-loop-reverse";
+export const HARBOUR_LOOP_ID = "harbour-loop";
+export const HARBOUR_LOOP_REVERSE_ID = "harbour-loop-reverse";
+export const GRAVEL_ID = "farm-gravel";
+export const GRAVEL_REVERSE_ID = "farm-gravel-reverse";
+export const ISLAND_TOUR_ID = "island-tour";
+export const ISLAND_TOUR_REVERSE_ID = "island-tour-reverse";
+
+/**
+ * Route distance where the route rides `edge` at edge distance `s` — the
+ * `pass`-th time it does (0 = first), in riding order. Segments of routes
+ * built from several roads are defined on the roads (so they stay on the
+ * same stretch of tarmac if a junction moves) and mapped through this.
+ */
+export function routeDistanceOn(legs: BuiltLeg[], edge: string, s: number, pass = 0): number {
+  let k = pass;
+  for (const leg of legs) {
+    if (leg.edge !== edge) continue;
+    const u = leg.closed ? wrap(leg.dir * (s - leg.edgeFrom), leg.edgeLength) : leg.dir * (s - leg.edgeFrom);
+    if (u < 0 || u > leg.span) continue;
+    if (k > 0) {
+      k -= 1;
+      continue;
+    }
+    return leg.routeFrom + (u / (leg.span || 1)) * (leg.routeTo - leg.routeFrom);
+  }
+  throw new Error(`Route doesn't ride ${edge} at ${s} (pass ${pass})`);
+}
+
+/** A segment over an edge span [s0 → s1] in riding order (s1 < s0 when ridden against the edge). */
+function segmentOn(legs: BuiltLeg[], seg: Omit<SegmentDefinition, "start" | "end">, edge: string, s0: number, s1: number, pass = 0): SegmentDefinition {
+  return { ...seg, start: routeDistanceOn(legs, edge, s0, pass), end: routeDistanceOn(legs, edge, s1, pass) };
+}
+
+/** Loop legs from the start/finish line out to a junction and back from another (forward), or mirrored (reverse). */
+const LOOP_L = 6448;
+function viaRoad(edge: string, out: number, back: number, reverse: boolean): RouteLeg[] {
+  const fwd: RouteLeg[] = [
+    { edge: LOOP_ROAD, dir: 1, from: 0, to: out },
+    { edge, dir: 1 },
+    { edge: LOOP_ROAD, dir: 1, from: back, to: LOOP_L },
+  ];
+  return reverse ? fwd.reverse().map((l) => ({ edge: l.edge, dir: -l.dir as 1 | -1, from: l.to, to: l.from })) : fwd;
+}
+
+/**
+ * The registry. The first route is the default (scenery placement, lobby
+ * default, anything that "just needs the main loop").
+ */
+export const ROUTE_DEFINITIONS: RouteDefinition[] = [
+  {
+    id: ISLAND_LOOP_ID,
+    name: "Island Loop",
+    description: "Harbour start, the long spiral climb to the summit, a fast descent and the west coast back to a sprint into the harbour.",
+    path: [{ edge: LOOP_ROAD, dir: 1 }],
+    oppositeId: ISLAND_LOOP_REVERSE_ID,
+    segments: (route) => [
+      { id: "kom", name: "Summit KOM", kind: "climb", ...findClimb(route) },
+      { id: "sprint", name: "Harbour Sprint", kind: "sprint", start: route.length - 450, end: route.length - 50 },
+    ],
+  },
+  {
+    id: ISLAND_LOOP_REVERSE_ID,
+    name: "Island Loop Reverse",
+    description: "The loop the other way: over the west coast hills, up the steep south-west wall to the summit, down the spiral and along the coast into the village.",
+    path: [{ edge: LOOP_ROAD, dir: -1 }],
+    oppositeId: ISLAND_LOOP_ID,
+    reverse: true,
+    /**
+     * Picked from the reversed profile (6448 m lap):
+     * - West Wall KOM: from just past the carriageway junction, where the
+     *   valley floor (14 m) kicks up, to the summit (121 m): 1038 m at 10.0%,
+     *   a 300 m wall at 14% in the middle (forward descent ridden uphill).
+     * - Quayside Sprint: fast run-in off the coast road dropping into the
+     *   harbour village, flattening and dragging up ~2.5% to a line 50 m
+     *   short of the start/finish gantry: 400 m, −2.2% average.
+     */
+    segments: [
+      { id: "west-wall-kom", name: "West Wall KOM", kind: "climb", start: 1590, end: 2628 },
+      { id: "quayside-sprint", name: "Quayside Sprint", kind: "sprint", start: 5998, end: 6398 },
+    ],
+  },
+  {
+    id: HARBOUR_LOOP_ID,
+    name: "Harbour Loop",
+    description: "Flat and fast: out along the coast road, down to the shore, round the quays and the harbour mole, then the shoreline west and back into the village.",
+    path: viaRoad(HARBOUR_FRONT, JUNCTIONS.harbourEast, JUNCTIONS.harbourWest, false),
+    oppositeId: HARBOUR_LOOP_REVERSE_ID,
+    /**
+     * Picked from the forward profile (flat: 61 m of climbing in 3.1 km):
+     * - Harbour Front Sprint: dead flat along the quays between the two
+     *   bays (2–6 m above the water), 400 m.
+     * - Harbour Sprint: the loop's own finish — the coast road dropping into
+     *   the village to a line 50 m short of the gantry.
+     */
+    segments: (_route, legs) => [
+      segmentOn(legs, { id: "harbour-front-sprint", name: "Harbour Front Sprint", kind: "sprint" }, HARBOUR_FRONT, 600, 1000),
+      segmentOn(legs, { id: "sprint", name: "Harbour Sprint", kind: "sprint" }, LOOP_ROAD, 5998, 6398),
+    ],
+  },
+  {
+    id: HARBOUR_LOOP_REVERSE_ID,
+    name: "Harbour Loop Reverse",
+    description: "The harbour circuit the other way: out of the village's west end down to the shore, along the quays and back on the coast road.",
+    path: viaRoad(HARBOUR_FRONT, JUNCTIONS.harbourEast, JUNCTIONS.harbourWest, true),
+    oppositeId: HARBOUR_LOOP_ID,
+    reverse: true,
+    /**
+     * Picked from the reversed profile (not the forward stretches mirrored):
+     * - Beach Road Sprint: the shoreline east of the peninsula, flat and
+     *   open, 400 m.
+     * - Quayside Sprint: the reverse loop's finish off the coast road into
+     *   the village (−2% average).
+     */
+    segments: (_route, legs) => [
+      segmentOn(legs, { id: "beach-road-sprint", name: "Beach Road Sprint", kind: "sprint" }, HARBOUR_FRONT, 548, 148),
+      segmentOn(legs, { id: "quayside-sprint", name: "Quayside Sprint", kind: "sprint" }, LOOP_ROAD, 450, 50),
+    ],
+  },
+  {
+    id: GRAVEL_ID,
+    name: "Farm Gravel",
+    description: "Off the tarmac onto the estate lanes: gravel past the orchards and farmsteads, a punchy climb to the mountain's foot and rolling farm tracks back down into the village.",
+    path: viaRoad(FARM_GRAVEL, JUNCTIONS.gravelEast, JUNCTIONS.gravelWest, false),
+    oppositeId: GRAVEL_REVERSE_ID,
+    /**
+     * Picked from the forward profile:
+     * - Foothill Lane Sprint: the dead-straight, flat estate lane along the
+     *   mountain's southern foot (35–36 m), 240 m of gravel.
+     * - Mountain Foot climb: the punchy gravel ramp straight after it, off
+     *   the lane up the shoulder: 480 m at ~14% (36 → 103 m).
+     */
+    segments: (_route, legs) => [
+      segmentOn(legs, { id: "foothill-lane-sprint", name: "Foothill Lane Sprint", kind: "sprint" }, FARM_GRAVEL, 360, 600),
+      segmentOn(legs, { id: "mountain-foot", name: "Mountain Foot", kind: "climb" }, FARM_GRAVEL, 640, 1120),
+    ],
+  },
+  {
+    id: GRAVEL_REVERSE_ID,
+    name: "Farm Gravel Reverse",
+    description: "The gravel loop the other way: straight up a steep farm track out of the village, over the hill farms and down the mountain's foot to the orchards.",
+    path: viaRoad(FARM_GRAVEL, JUNCTIONS.gravelEast, JUNCTIONS.gravelWest, true),
+    oppositeId: GRAVEL_ID,
+    reverse: true,
+    /**
+     * Picked from the reversed profile:
+     * - Village Wall: straight off the tarmac up the farm track behind the
+     *   village, ~12% for 460 m (13 → 68 m) — the forward descent.
+     * - Pasture Climb: up across the open pasture to the mountain's foot,
+     *   810 m at ~9% (29 → 103 m) — the forward route's fast descent.
+     */
+    segments: (_route, legs) => [
+      segmentOn(legs, { id: "village-wall", name: "Village Wall", kind: "climb" }, FARM_GRAVEL, 3380, 2917),
+      segmentOn(legs, { id: "pasture-climb", name: "Pasture Climb", kind: "climb" }, FARM_GRAVEL, 1930, 1120),
+    ],
+  },
+  {
+    id: ISLAND_TOUR_ID,
+    name: "Island Tour",
+    description: "The big one: the summit climb, the north road along the cliffs and round the headland, down the east coast and over the summit a second time.",
+    path: viaRoad(NORTH_ROAD, JUNCTIONS.northValley, JUNCTIONS.northEast, false),
+    oppositeId: ISLAND_TOUR_REVERSE_ID,
+    /**
+     * Picked from the forward profile (the summit is ridden twice; the KOM
+     * is the full first ascent):
+     * - Summit KOM: the loop's own climb, 2.9 km to the summit.
+     * - Cliff Road Sprint: the north coast road, gently downhill along the
+     *   cliffs, 400 m.
+     * - Harbour Sprint: the loop's finish into the village.
+     */
+    segments: (_route, legs) => [
+      segmentOn(legs, { id: "kom", name: "Summit KOM", kind: "climb" }, LOOP_ROAD, 874, 3820),
+      segmentOn(legs, { id: "cliff-road-sprint", name: "Cliff Road Sprint", kind: "sprint" }, NORTH_ROAD, 1810, 2210),
+      segmentOn(legs, { id: "sprint", name: "Harbour Sprint", kind: "sprint" }, LOOP_ROAD, 5998, 6398),
+    ],
+  },
+  {
+    id: ISLAND_TOUR_REVERSE_ID,
+    name: "Island Tour Reverse",
+    description: "The tour the other way: the west coast and the west wall, the east coast north and the cliff road, then the summit from the north side.",
+    path: viaRoad(NORTH_ROAD, JUNCTIONS.northValley, JUNCTIONS.northEast, true),
+    oppositeId: ISLAND_TOUR_ID,
+    reverse: true,
+    /**
+     * Picked from the reversed profile:
+     * - West Wall KOM: the reverse loop's climb (first pass), 1 km at 10%.
+     * - East Coast Sprint: the coast road heading north, slightly downhill,
+     *   400 m.
+     * - Cliff Climb: up from the north coast along the old estate lane,
+     *   565 m at ~7.6% (8 → 51 m).
+     */
+    segments: (_route, legs) => [
+      segmentOn(legs, { id: "west-wall-kom", name: "West Wall KOM", kind: "climb" }, LOOP_ROAD, 4858, 3820),
+      segmentOn(legs, { id: "east-coast-sprint", name: "East Coast Sprint", kind: "sprint" }, NORTH_ROAD, 2748, 2348),
+      segmentOn(legs, { id: "cliff-climb", name: "Cliff Climb", kind: "climb" }, NORTH_ROAD, 1262, 697),
+    ],
+  },
+];
+
+// ---------------------------------------------------------------------------
+// Assembly
+// ---------------------------------------------------------------------------
+
+type EdgeLine = RoadNetwork["edges"][number]["line"];
+
+/** A leg resolved against the graph: edge span and where it sits on the route. */
+export type BuiltLeg = {
+  edge: string;
+  dir: 1 | -1;
+  closed: boolean;
+  edgeLength: number;
+  /** Edge distance the leg starts at, and how far it runs along the edge (m, ≥ 0). */
+  edgeFrom: number;
+  span: number;
+  /** Route distance range [routeFrom, routeTo). */
+  routeFrom: number;
+  routeTo: number;
+};
+
+function resolveLeg(leg: RouteLeg, line: EdgeLine) {
+  const L = line.closed ? line.count * line.step : (line.count - 1) * line.step;
+  const from = leg.from ?? (leg.dir > 0 || line.closed ? 0 : L);
+  let span: number;
+  if (leg.to === undefined) span = line.closed ? L : leg.dir > 0 ? L - from : from;
+  else span = line.closed ? wrap(leg.dir * (leg.to - from), L) || L : Math.abs(leg.to - from);
+  return { L, from, span };
+}
+
+/** Elevation-aware point on an edge at edge distance `s`. */
+function edgePoint(line: EdgeLine, L: number, s: number, out: [number, number, number]) {
+  const f = (line.closed ? wrap(s, L) : Math.max(0, Math.min(L, s))) / line.step;
+  const i = Math.min(Math.floor(f), line.closed ? line.count - 1 : line.count - 2);
+  const n = line.closed ? (i + 1) % line.count : i + 1;
+  const t = f - i;
+  out[0] = line.xs[i] + (line.xs[n] - line.xs[i]) * t;
+  out[1] = line.zs[i] + (line.zs[n] - line.zs[i]) * t;
+  out[2] = line.ys[i] + (line.ys[n] - line.ys[i]) * t;
+  return out;
+}
+
+/**
+ * Assemble a route's centreline from its legs. A route that is exactly one
+ * closed edge (either way round) reuses the edge's samples verbatim — so the
+ * forward loop is bit-identical to its road, and the reverse loop's sample j
+ * is the road's sample (N − j) mod N. Anything else is walked edge by edge
+ * and arc-length resampled.
+ */
+function assemble(def: RouteDefinition, roads: RoadNetwork): { path: RoutePath; legs: BuiltLeg[] } {
+  const lines = def.path.map((leg) => {
+    const e = roads.edge(leg.edge);
+    if (!e) throw new Error(`Route ${def.id}: unknown road edge "${leg.edge}"`);
+    return e.line;
+  });
+
+  if (def.path.length === 1 && lines[0].closed) {
+    const leg = def.path[0];
+    const line = lines[0];
+    const { L, from, span } = resolveLeg(leg, line);
+    if (span === L && from % line.step === 0) {
+      const N = line.count;
+      const k0 = from / line.step;
+      const xs = new Float32Array(N);
+      const zs = new Float32Array(N);
+      const elevations = new Float32Array(N);
+      for (let j = 0; j < N; j += 1) {
+        const i = wrap(k0 + leg.dir * j, N);
+        xs[j] = line.xs[i];
+        zs[j] = line.zs[i];
+        elevations[j] = line.ys[i];
+      }
+      const legs: BuiltLeg[] = [
+        { edge: leg.edge, dir: leg.dir, closed: true, edgeLength: L, edgeFrom: from, span: L, routeFrom: 0, routeTo: L },
+      ];
+      return { path: { step: line.step, xs, zs, elevations }, legs };
+    }
+  }
+
+  // General walk: dense polyline through every leg, corners at junctions
+  // rounded off (the turn across the junction mouth), then resampled.
+  type Pt = { x: number; z: number; y: number };
+  const p: [number, number, number] = [0, 0, 0];
+  const resolved = def.path.map((leg, li) => ({ leg, line: lines[li], ...resolveLeg(leg, lines[li]) }));
+  const legPts: Pt[][] = resolved.map(({ leg, line, L, from, span }) => {
+    const n = Math.max(1, Math.ceil(span / (line.step / 2)));
+    const pts: Pt[] = [];
+    for (let k = 0; k <= n; k += 1) {
+      edgePoint(line, L, from + (leg.dir * (span * k)) / n, p);
+      pts.push({ x: p[0], z: p[1], y: p[2] });
+    }
+    return pts;
+  });
+  const arcAt = (pts: Pt[], fromEnd: boolean, r: number) => {
+    // Point `r` m along the polyline from its start (or end), its index and the tangent there.
+    let left = r;
+    const n = pts.length;
+    for (let k = 0; k + 1 < n; k += 1) {
+      const a = fromEnd ? pts[n - 1 - k] : pts[k];
+      const b = fromEnd ? pts[n - 2 - k] : pts[k + 1];
+      const l = Math.hypot(b.x - a.x, b.z - a.z);
+      if (left <= l || k + 2 === n) {
+        const t = l > 0 ? Math.min(1, left / l) : 0;
+        const q = { x: a.x + (b.x - a.x) * t, z: a.z + (b.z - a.z) * t, y: a.y + (b.y - a.y) * t };
+        const tl = l || 1;
+        return { q, k: fromEnd ? n - 1 - k : k + 1, tx: ((b.x - a.x) / tl) * (fromEnd ? -1 : 1), tz: ((b.z - a.z) / tl) * (fromEnd ? -1 : 1) };
+      }
+      left -= l;
+    }
+    return { q: pts[fromEnd ? 0 : n - 1], k: fromEnd ? 0 : n - 1, tx: 1, tz: 0 };
+  };
+  const polyLen = (pts: Pt[]) => {
+    let l = 0;
+    for (let k = 1; k < pts.length; k += 1) l += Math.hypot(pts[k].x - pts[k - 1].x, pts[k].z - pts[k - 1].z);
+    return l;
+  };
+  /** Fillet points replacing the corner between leg k's end and leg k+1's start (null = straight on). */
+  const fillets: (Pt[] | null)[] = [];
+  const trims: { head: number; tail: number }[] = legPts.map(() => ({ head: 0, tail: 0 }));
+  for (let k = 0; k + 1 < legPts.length; k += 1) {
+    const A = legPts[k];
+    const B = legPts[k + 1];
+    const ta = arcAt(A, true, 1);
+    const tb = arcAt(B, false, 1);
+    const turn = Math.abs(Math.atan2(ta.tx * tb.tz - ta.tz * tb.tx, ta.tx * tb.tx + ta.tz * tb.tz));
+    if (turn < 0.12) {
+      fillets.push(null);
+      continue;
+    }
+    // Cut-back: ~10 m for a right-angle turn (keeps the line inside the mouth).
+    const r = Math.min(4 + 8 * Math.sin(turn / 2), polyLen(A) * 0.4, polyLen(B) * 0.4);
+    const ea = arcAt(A, true, r);
+    const sb = arcAt(B, false, r);
+    trims[k].tail = A.length - ea.k;
+    trims[k + 1].head = sb.k;
+    const c = r * 0.55;
+    const P0 = ea.q;
+    const P1 = { x: P0.x + ea.tx * c, z: P0.z + ea.tz * c };
+    const P3 = sb.q;
+    const P2 = { x: P3.x - sb.tx * c, z: P3.z - sb.tz * c };
+    const m = Math.max(4, Math.ceil(r));
+    const pts: Pt[] = [];
+    for (let i = 0; i <= m; i += 1) {
+      const t = i / m;
+      const u = 1 - t;
+      pts.push({
+        x: u * u * u * P0.x + 3 * u * u * t * P1.x + 3 * u * t * t * P2.x + t * t * t * P3.x,
+        z: u * u * u * P0.z + 3 * u * u * t * P1.z + 3 * u * t * t * P2.z + t * t * t * P3.z,
+        y: P0.y + (P3.y - P0.y) * t,
+      });
+    }
+    fillets.push(pts);
+  }
+  const px: number[] = [];
+  const pz: number[] = [];
+  const py: number[] = [];
+  const cum: number[] = [];
+  const push = (q: Pt) => {
+    if (px.length) {
+      const d = Math.hypot(q.x - px[px.length - 1], q.z - pz[pz.length - 1]);
+      if (d < 1e-6) return;
+      cum.push(cum[cum.length - 1] + d);
+    } else cum.push(0);
+    px.push(q.x);
+    pz.push(q.z);
+    py.push(q.y);
+  };
+  /** Route (raw) distance where each leg starts: the middle of the fillet before it. */
+  const legStart: number[] = [0];
+  legPts.forEach((pts, k) => {
+    const lo = trims[k].head;
+    const hi = pts.length - 1 - trims[k].tail;
+    for (let i = lo; i <= hi; i += 1) push(pts[i]);
+    const f = fillets[k];
+    if (k + 1 < legPts.length) {
+      if (f) {
+        const base = cum[cum.length - 1];
+        f.forEach((q) => push(q));
+        legStart.push((base + cum[cum.length - 1]) / 2);
+      } else legStart.push(cum[cum.length - 1]);
+    }
+  });
+  // Close the loop back to the first point.
+  const close = Math.hypot(px[0] - px[px.length - 1], pz[0] - pz[pz.length - 1]);
+  const raw = cum[cum.length - 1] + close;
+  px.push(px[0]);
+  pz.push(pz[0]);
+  py.push(py[0]);
+  cum.push(raw);
+  legStart.push(raw);
+  const N = Math.max(3, Math.round(raw / ROUTE_STEP));
+  const scale = raw / (N * ROUTE_STEP);
+  const xs = new Float32Array(N);
+  const zs = new Float32Array(N);
+  const elevations = new Float32Array(N);
+  let j = 0;
+  for (let i = 0; i < N; i += 1) {
+    const d = i * ROUTE_STEP * scale;
+    while (j < cum.length - 2 && cum[j + 1] < d) j += 1;
+    const f = (d - cum[j]) / (cum[j + 1] - cum[j] || 1);
+    xs[i] = px[j] + (px[j + 1] - px[j]) * f;
+    zs[i] = pz[j] + (pz[j + 1] - pz[j]) * f;
+    elevations[i] = py[j] + (py[j + 1] - py[j]) * f;
+  }
+  const legs: BuiltLeg[] = resolved.map((e, k) => ({
+    edge: e.leg.edge,
+    dir: e.leg.dir,
+    closed: e.line.closed,
+    edgeLength: e.L,
+    edgeFrom: e.from,
+    span: e.span,
+    routeFrom: legStart[k] / scale,
+    routeTo: legStart[k + 1] / scale,
+  }));
+  return { path: { step: ROUTE_STEP, xs, zs, elevations }, legs };
+}
+
+/** Where a route position sits on the road graph. */
+export type EdgePosition = { edge: string; s: number; dir: 1 | -1 };
+
+/**
+ * Resolve a requested route + direction (URL params, saved settings): unknown
+ * ids fall back to the default route; `dir` picks that course's forward or
+ * reverse route when it has one.
+ */
+export function resolveRouteId(
+  routes: { routeById(id: string): Route; hasRoute(id: string): boolean },
+  id: string | null | undefined,
+  dir?: string | null
+): string {
+  let route = routes.routeById(id && routes.hasRoute(id) ? id : "");
+  const want = dir === "reverse" ? true : dir === "forward" ? false : null;
+  if (want !== null && route.reverse !== want && route.oppositeId && routes.hasRoute(route.oppositeId)) {
+    route = routes.routeById(route.oppositeId);
+  }
+  return route.id;
+}
+
+export type RouteRegistry = {
+  routes: Route[];
+  routeById(id: string): Route;
+  hasRoute(id: string): boolean;
+  /** Route position (any lap) → edge + edge distance + the way the route rides it there. */
+  toEdge(routeId: string, pos: number): EdgePosition | null;
+  /**
+   * Position on `ontoId` at the same spot of road (either direction), or null
+   * if it doesn't ride there. Where `ontoId` rides that road more than once,
+   * the pass nearest `near` (a position on `ontoId`) wins; the same route
+   * maps onto itself.
+   */
+  project(routeId: string, pos: number, ontoId: string, near?: number): number | null;
+  /** Does `routeId` ride edge `edge` at edge distance `s` (either way)? */
+  rides(routeId: string, edge: string, s: number): boolean;
+  /** The route's legs as built (route distance ranges per edge span). */
+  legs(routeId: string): BuiltLeg[];
+  /** U-turn: the opposite-direction route and the position on it at the same spot. */
+  uTurn(routeId: string, pos: number): { routeId: string; pos: number } | null;
+};
+
+/** Is `b` exactly `a` ridden the other way round (same legs, reversed)? */
+function isMirror(a: RouteDefinition, b: RouteDefinition) {
+  const n = a.path.length;
+  if (b.path.length !== n) return false;
+  return a.path.every((l, k) => {
+    const m = b.path[n - 1 - k];
+    return m.edge === l.edge && m.dir === -l.dir && m.from === l.to && m.to === l.from;
+  });
+}
+
+export function buildRoutes(roads: RoadNetwork, defs: RouteDefinition[] = ROUTE_DEFINITIONS): RouteRegistry {
+  const routes: Route[] = [];
+  const byId = new Map<string, Route>();
+  const legsById = new Map<string, BuiltLeg[]>();
+  const defById = new Map(defs.map((d) => [d.id, d]));
+  for (const def of defs) {
+    if (byId.has(def.id)) throw new Error(`Duplicate route id ${def.id}`);
+    const { path, legs } = assemble(def, roads);
+    const route = new Route({ id: def.id, name: def.name, path });
+    route.description = def.description;
+    route.oppositeId = def.oppositeId ?? null;
+    route.reverse = !!def.reverse;
+    // Riding surface per sample, from the leg's edge.
+    const surfaces = new Uint8Array(route.count);
+    for (const leg of legs) {
+      if (roads.edge(leg.edge)?.surface !== "gravel") continue;
+      const i0 = Math.max(0, Math.round(leg.routeFrom / route.step));
+      const i1 = Math.min(route.count, Math.round(leg.routeTo / route.step));
+      surfaces.fill(1, i0, i1);
+    }
+    route.surfaces = surfaces;
+    if (legs.some((l) => (roads.edge(l.edge)?.style.half ?? 4) !== 4)) {
+      const halves = new Float32Array(route.count).fill(4);
+      for (const leg of legs) {
+        const half = roads.edge(leg.edge)?.style.half ?? 4;
+        const i0 = Math.max(0, Math.round(leg.routeFrom / route.step));
+        const i1 = Math.min(route.count, Math.round(leg.routeTo / route.step));
+        halves.fill(half, i0, i1);
+      }
+      route.halfWidths = halves;
+    }
+    route.segments = typeof def.segments === "function" ? def.segments(route, legs) : def.segments.map((s) => ({ ...s }));
+    routes.push(route);
+    byId.set(def.id, route);
+    legsById.set(def.id, legs);
+  }
+  const fallback = routes[0];
+  /** U-turns between exact mirrors map d ↔ L − d (exact, even on roads ridden twice). */
+  const mirrored = new Set(
+    defs.filter((d) => d.oppositeId && defById.has(d.oppositeId) && isMirror(d, defById.get(d.oppositeId)!)).map((d) => d.id)
+  );
+
+  const toEdge = (routeId: string, pos: number): EdgePosition | null => {
+    const route = byId.get(routeId);
+    const legs = legsById.get(routeId);
+    if (!route || !legs) return null;
+    const p = wrap(pos, route.length);
+    for (const leg of legs) {
+      if (p < leg.routeFrom || p >= leg.routeTo) continue;
+      const u = ((p - leg.routeFrom) / (leg.routeTo - leg.routeFrom || 1)) * leg.span;
+      const raw = leg.edgeFrom + leg.dir * u;
+      return { edge: leg.edge, s: leg.closed ? wrap(raw, leg.edgeLength) : raw, dir: leg.dir };
+    }
+    return null;
+  };
+
+  const fromEdge = (ontoId: string, at: EdgePosition, near?: number): number | null => {
+    const legs = legsById.get(ontoId);
+    if (!legs) return null;
+    const L = byId.get(ontoId)!.length;
+    let best: number | null = null;
+    let bestGap = Infinity;
+    for (const leg of legs) {
+      if (leg.edge !== at.edge) continue;
+      const rawU = leg.dir * (at.s - leg.edgeFrom);
+      const u = leg.closed ? wrap(rawU, leg.edgeLength) : rawU;
+      if (u < -1e-6 || u > leg.span + 1e-6) continue;
+      const p = wrap(leg.routeFrom + (u / (leg.span || 1)) * (leg.routeTo - leg.routeFrom), L);
+      if (near === undefined) return p;
+      const gap = Math.abs(wrap(p - near + L / 2, L) - L / 2);
+      if (gap < bestGap) {
+        bestGap = gap;
+        best = p;
+      }
+    }
+    return best;
+  };
+
+  const project = (routeId: string, pos: number, ontoId: string, near?: number) => {
+    const at = toEdge(routeId, pos);
+    if (!at) return null;
+    return fromEdge(ontoId, at, near ?? (routeId === ontoId ? wrap(pos, byId.get(routeId)!.length) : undefined));
+  };
+
+  return {
+    routes,
+    routeById: (id) => byId.get(id) ?? fallback,
+    hasRoute: (id) => byId.has(id),
+    toEdge,
+    project,
+    rides(routeId, edge, s) {
+      for (const leg of legsById.get(routeId) ?? []) {
+        if (leg.edge !== edge) continue;
+        const rawU = leg.dir * (s - leg.edgeFrom);
+        const u = leg.closed ? wrap(rawU, leg.edgeLength) : rawU;
+        if (u >= -1e-6 && u <= leg.span + 1e-6) return true;
+      }
+      return false;
+    },
+    legs: (routeId) => legsById.get(routeId) ?? [],
+    uTurn(routeId, pos) {
+      const route = byId.get(routeId);
+      const opp = route?.oppositeId;
+      if (!route || !opp || !byId.has(opp)) return null;
+      if (mirrored.has(routeId)) return { routeId: opp, pos: wrap(route.length - wrap(pos, route.length), route.length) };
+      const p = project(routeId, pos, opp);
+      return p === null ? null : { routeId: opp, pos: p };
+    },
+  };
+}

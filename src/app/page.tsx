@@ -215,6 +215,12 @@ export default function Index() {
             Editor
           </Link>
           <Link
+            href="/ride"
+            className="text-[0.65rem] md:text-xs font-bold uppercase tracking-[0.18em] text-sky-300/70 hover:text-sky-200 transition-colors px-3 py-2"
+          >
+            World
+          </Link>
+          <Link
             href="/workout"
             className="text-[0.65rem] md:text-xs font-bold uppercase tracking-[0.18em] px-4 py-2 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] text-white/50 hover:text-white/70 transition-all"
           >

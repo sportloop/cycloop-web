@@ -15,7 +15,12 @@ import {
 import { loadEditorWorkout } from "@/machines/workoutEditor";
 import { setMuted, isMuted, playComplete } from "@/utils/beep";
 import {
+  createRampTestWorkout,
+  calculateFtpFromRampTest,
+} from "@/utils/ftpRampTest";
+import {
   selectIsRunning,
+  selectPoints,
   selectTcx,
   selectCurrentPower,
   selectCurrentHeartRate,
@@ -731,7 +736,7 @@ function saveFtp(ftp: number) {
 
 // ─── FTP Setup Screen ─────────────────────────────────────
 
-function FtpSetup({ onSave, initialFtp }: { onSave: (ftp: number) => void; initialFtp?: number }) {
+function FtpSetup({ onSave, onStartTest, initialFtp }: { onSave: (ftp: number) => void; onStartTest?: () => void; initialFtp?: number }) {
   const [value, setValue] = useState(String(initialFtp ?? 200));
 
   const numValue = Number(value);
@@ -772,6 +777,26 @@ function FtpSetup({ onSave, initialFtp }: { onSave: (ftp: number) => void; initi
         >
           Continue
         </button>
+
+        {onStartTest && (
+          <>
+            <div className="flex items-center gap-4 w-full max-w-xs">
+              <div className="flex-1 h-px bg-white/10" />
+              <span className="text-xs text-white/20 font-medium uppercase tracking-widest">or</span>
+              <div className="flex-1 h-px bg-white/10" />
+            </div>
+
+            <button
+              onClick={onStartTest}
+              className="px-10 py-4 md:px-12 md:py-5 rounded-2xl bg-amber-400/[0.06] active:bg-amber-400/[0.12] active:scale-[0.98] text-amber-400/70 text-base md:text-lg font-display font-bold transition-all touch-manipulation select-none"
+            >
+              Take FTP Test
+            </button>
+            <p className="text-xs text-white/15 max-w-xs text-center">
+              A ramp test to estimate your FTP — ride until you can&apos;t hold the power
+            </p>
+          </>
+        )}
       </div>
     </div>
   );
@@ -999,6 +1024,67 @@ function FinishedScreen({
   );
 }
 
+// ─── FTP Result Screen ────────────────────────────────────
+
+function FtpResultScreen({
+  calculatedFtp,
+  onAccept,
+  onDiscard,
+}: {
+  calculatedFtp: number;
+  onAccept: () => void;
+  onDiscard: () => void;
+}) {
+  useEffect(() => {
+    playComplete();
+  }, []);
+
+  return (
+    <div className="flex-1 flex flex-col items-center justify-center gap-8 px-6">
+      <Confetti />
+
+      <div
+        className="fixed inset-0 pointer-events-none"
+        style={{
+          background:
+            "radial-gradient(ellipse 80% 60% at 50% 40%, rgba(251,191,36,0.05), transparent)",
+        }}
+      />
+
+      <div className="text-center relative z-10">
+        <div className="text-[0.6rem] uppercase tracking-[0.3em] text-amber-400/40 font-bold mb-3">
+          Ramp Test Complete
+        </div>
+        <div className="text-sm text-white/25 mb-6 font-medium">
+          Your estimated FTP
+        </div>
+        <h1
+          className="text-7xl md:text-9xl font-display font-black text-amber-400 leading-none tabular-nums"
+          style={{ textShadow: "0 0 60px rgba(251,191,36,0.25)" }}
+        >
+          {calculatedFtp}
+        </h1>
+        <span className="text-2xl md:text-3xl font-bold text-amber-400/30 ml-1">W</span>
+      </div>
+
+      <div className="flex flex-wrap items-center justify-center gap-3 relative z-10">
+        <button
+          onClick={onAccept}
+          className="px-10 py-5 rounded-xl bg-amber-400/10 active:bg-amber-400/20 active:scale-[0.98] text-amber-400/90 text-lg font-display font-bold transition-all touch-manipulation select-none"
+        >
+          Save as my FTP
+        </button>
+        <button
+          onClick={onDiscard}
+          className="px-8 py-4 rounded-xl bg-white/[0.03] active:bg-white/[0.06] active:scale-[0.98] text-white/30 text-base font-bold transition-all touch-manipulation select-none"
+        >
+          Discard
+        </button>
+      </div>
+    </div>
+  );
+}
+
 // ─── Text Block Display ───────────────────────────────────
 
 function TextBlockDisplay() {
@@ -1113,6 +1199,10 @@ export default function Workout() {
   const [isMutedState, setIsMutedState] = useState(isMuted);
   const [ftpSet, setFtpSet] = useState<boolean | null>(null);
   const [showFtpSetup, setShowFtpSetup] = useState(false);
+  const [ftpTestMode, setFtpTestMode] = useState(false);
+  const [calculatedFtp, setCalculatedFtp] = useState<number | null>(null);
+
+  const points = useSelector(workoutActor, selectPoints);
 
   // Load FTP from localStorage on mount
   useEffect(() => {
@@ -1190,6 +1280,40 @@ export default function Workout() {
 
   const onChangeFtp = useCallback(() => setShowFtpSetup(true), []);
 
+  const onStartFtpTest = useCallback(() => {
+    workoutActor.send({ type: "SET_FTP", ftp: 100 });
+    workoutActor.send({ type: "LOAD_PRESET", workout: createRampTestWorkout() });
+    setFtpTestMode(true);
+    setShowFtpSetup(false);
+    setFtpSet(true);
+  }, [workoutActor]);
+
+  // Calculate FTP when ramp test finishes
+  useEffect(() => {
+    if (screen === "finished" && ftpTestMode) {
+      const ftp = calculateFtpFromRampTest(points);
+      setCalculatedFtp(ftp);
+    }
+  }, [screen, ftpTestMode, points]);
+
+  const onAcceptFtp = useCallback(
+    (ftp: number) => {
+      saveFtp(ftp);
+      workoutActor.send({ type: "SET_FTP", ftp });
+      workoutActor.send({ type: "RESET" });
+      setFtpTestMode(false);
+      setCalculatedFtp(null);
+    },
+    [workoutActor],
+  );
+
+  const onDiscardFtp = useCallback(() => {
+    workoutActor.send({ type: "RESET" });
+    setFtpTestMode(false);
+    setCalculatedFtp(null);
+    setFtpSet(false);
+  }, [workoutActor]);
+
   const controlProps = {
     isMutedState,
     onToggleMute,
@@ -1208,7 +1332,11 @@ export default function Workout() {
   if (!ftpSet || showFtpSetup) {
     return (
       <div className="h-screen w-full flex flex-col bg-black text-white overflow-hidden select-none">
-        <FtpSetup onSave={onSaveFtp} initialFtp={showFtpSetup ? ftp : undefined} />
+        <FtpSetup
+          onSave={onSaveFtp}
+          onStartTest={onStartFtpTest}
+          initialFtp={showFtpSetup ? ftp : undefined}
+        />
       </div>
     );
   }
@@ -1229,7 +1357,7 @@ export default function Workout() {
 
       {screen === "ready" && (
         <>
-          <WorkoutHUD isPaused={false} isCountdown={false} isRamping={false} countdownStartedAt={null} onChangeFtp={onChangeFtp} />
+          <WorkoutHUD isPaused={false} isCountdown={false} isRamping={false} countdownStartedAt={null} onChangeFtp={ftpTestMode ? undefined : onChangeFtp} />
           <section className="h-24 md:h-36 w-full shrink-0 overflow-hidden opacity-30 relative z-10">
             <Visualiser />
           </section>
@@ -1247,7 +1375,15 @@ export default function Workout() {
         </>
       )}
 
-      {screen === "finished" && (
+      {screen === "finished" && ftpTestMode && calculatedFtp != null && (
+        <FtpResultScreen
+          calculatedFtp={calculatedFtp}
+          onAccept={() => onAcceptFtp(calculatedFtp)}
+          onDiscard={onDiscardFtp}
+        />
+      )}
+
+      {screen === "finished" && !ftpTestMode && (
         <>
           <FinishedScreen tcx={tcx} onClear={onClear} onReset={onReset} />
           <WorkoutControls isRunning={false} isPaused={false} hasWorkout {...controlProps} />

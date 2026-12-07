@@ -2,7 +2,6 @@ import { setup } from "xstate";
 import { devicesMachine } from "./devices";
 import { workoutMachine } from "./workout";
 import { workoutEditorMachine } from "./workoutEditor";
-import { stravaMachine } from "./strava";
 
 export const appMachine = setup({
   types: {} as {
@@ -10,10 +9,9 @@ export const appMachine = setup({
       devices: "devicesMachine";
       workout: "workoutMachine";
       editor: "workoutEditorMachine";
-      strava: "stravaMachine";
     };
   },
-  actors: { devicesMachine, workoutMachine, workoutEditorMachine, stravaMachine },
+  actors: { devicesMachine, workoutMachine, workoutEditorMachine },
 }).createMachine({
   type: "parallel",
   states: {
@@ -36,13 +34,6 @@ export const appMachine = setup({
         src: "workoutEditorMachine",
         id: "editor",
         systemId: "editor",
-      },
-    },
-    strava: {
-      invoke: {
-        src: "stravaMachine",
-        id: "strava",
-        systemId: "strava",
       },
     },
   },
