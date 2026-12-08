@@ -12,14 +12,15 @@ import { RiderView } from "./riderModel";
 import { createRoadLine } from "./road";
 import { createRoadNetwork, updateRoadChunks } from "./roads";
 import { createScenery, updateLods, type Animated, type LodChunk } from "./scenery";
-import { createTerrain } from "./terrain";
+import { createTerrain, createTerrainMesh, type IslandTerrainData } from "./terrain";
 import { StreamedTerrain, installHaze } from "./terrainStream";
 import { createWater } from "./water";
 import { createEnvironmentState, type EnvironmentState } from "./environment";
 import { SYSTEM_FACTORIES } from "./systemRegistry";
 import { ToonPostPipeline } from "./atmosphere/post";
 import type { FrameContext, RiderSnapshot, WorldSystem } from "./systems";
-import { WorkQueue, installShaderWarmer, installWorkQueue } from "./workQueue";
+import { WorkQueue, installShaderWarmer, installUploader, installWorkQueue, warmShaders } from "./workQueue";
+import { startStreamWorkers, streamWorkers } from "./workers/pool";
 
 export type RendererQuality = "high" | "low";
 
@@ -27,6 +28,19 @@ const SUN_DIRECTION = new THREE.Vector3(-0.45, 0.72, 0.52).normalize();
 /** Island village / wind turbines are hidden beyond these distances (m, from their bounds). */
 const FAR_VILLAGE = 4000;
 const FAR_TURBINES = 9000;
+/** GPU uploads (vertex / instance buffers) per frame while riding / while warming up (bytes). */
+const UPLOAD_BUDGET = 6 << 20;
+const UPLOAD_BUDGET_WARM = 32 << 20;
+/** Route lookahead for streaming: this many seconds of riding ahead (m: clamped). */
+const LOOKAHEAD_S = 90;
+const LOOKAHEAD_MIN = 600;
+const LOOKAHEAD_MAX = 2600;
+const LOOKAHEAD_STEP = 50;
+/** Hold the first frame (≤ FIRST_FRAME_WAIT ms) until there's no missing terrain this close. */
+const FIRST_FRAME_TERRAIN = 2500;
+const FIRST_FRAME_WAIT = 9000;
+/** How long the first frame waits on a worker for the island terrain before building it inline. */
+const ISLAND_HEDGE_MS = 600;
 
 /** Owns the three.js scene. Knows nothing about sensors, workouts or React. */
 export class GameRenderer {
@@ -48,6 +62,20 @@ export class GameRenderer {
   private warm: { ready: boolean; since: number } = { ready: false, since: 0 };
   /** performance.now() of the first frame actually drawn (dev stats). */
   firstFrameAt = 0;
+  /** The island tile's terrain (generated in a stream worker at load; null until it arrives). */
+  private islandTerrain: THREE.Mesh | null = null;
+  private islandHeightMap: THREE.DataTexture;
+  private islandWarm = false;
+  /** The island terrain's worker task until it lands (hedged on the main thread, see render). */
+  private islandTask: { cancel: () => void } | null = null;
+  private islandSegments = 0;
+  /** Budgeted GPU pre-upload queue (see `installUploader`). */
+  private uploads: { meshes: THREE.Object3D[]; resolve: () => void }[] = [];
+  private uploadScene = new THREE.Scene();
+  private uploadTarget = new THREE.WebGLRenderTarget(1, 1, { depthBuffer: false });
+  private uploaded = new WeakSet<object>();
+  readonly uploadStats = { objects: 0, meshes: 0, bytes: 0, maxFrameBytes: 0 };
+  private aheadBuf = new Float64Array((LOOKAHEAD_MAX / LOOKAHEAD_STEP + 2) * 3);
   private frames = 0;
   /** Island dressing hidden by camera distance once far out over the archipelago. */
   private farCull: { object: THREE.Object3D; x: number; z: number; r: number; far: number }[] = [];
@@ -118,6 +146,8 @@ export class GameRenderer {
         () => undefined
       );
     });
+    // Vertex / instance buffers go up a few MB per frame, before things are shown.
+    installUploader(this.scene, (object) => this.queueUpload(object));
 
     const tBuild = performance.now();
     let tMark = tBuild;
@@ -127,13 +157,37 @@ export class GameRenderer {
       tMark = now;
     };
     const terrainSegments = quality === "high" ? 360 : 240;
-    const terrain = createTerrain(world, terrainSegments);
+    // The island's terrain is generated in a stream worker while the main
+    // thread builds roads / scenery / systems (the first frame waits for it);
+    // inline without workers.
+    const n = terrainSegments + 1;
+    this.islandHeightMap = new THREE.DataTexture(new Float32Array(n * n).fill(-40), n, n, THREE.RedFormat, THREE.FloatType);
+    this.islandHeightMap.magFilter = THREE.LinearFilter;
+    this.islandHeightMap.minFilter = THREE.LinearFilter;
+    this.islandHeightMap.needsUpdate = true;
+    const pool = streamWorkers();
+    this.islandSegments = terrainSegments;
+    if (pool) {
+      const task = pool.run<IslandTerrainData>({ kind: "island-terrain", segments: terrainSegments }, () => -Infinity);
+      this.islandTask = task;
+      task.promise.then(
+        (d) => {
+          this.islandTask = null;
+          if (!this.islandTerrain) this.setIslandTerrain(d);
+        },
+        () => {
+          this.islandTask = null;
+          if (!this.islandTerrain) this.setIslandTerrain(null, world, terrainSegments);
+        }
+      );
+    } else this.setIslandTerrain(null, world, terrainSegments);
     lap("terrain");
-    this.scene.add(terrain.mesh);
     this.terrainStream = new StreamedTerrain(world, quality);
+    this.terrainStream.focus = this.work.focus;
+    this.terrainStream.upload = (o) => this.queueUpload(o);
     this.scene.add(this.terrainStream.group);
     lap("stream");
-    this.water = createWater(SUN_DIRECTION, terrain.heightMap, {
+    this.water = createWater(SUN_DIRECTION, this.islandHeightMap, {
       texture: this.terrainStream.depthTexture,
       rect: this.terrainStream.depthArea,
     });
@@ -238,7 +292,8 @@ export class GameRenderer {
     const rx = -s.tz;
     const rz = s.tx;
     const x = s.x + rx * state.lateral;
-    const y = s.y + 0.06;
+    // Banked track (velodrome): the surface rises across the road.
+    const y = s.y + 0.06 + state.lateral * route.bankAt(pos);
     const z = s.z + rz * state.lateral;
     const grade = s.grade;
     const yaw = this.headingOffsets.get(state.id) ?? 0;
@@ -330,8 +385,13 @@ export class GameRenderer {
 
     this.water.material.uniforms.time.value = this.elapsed;
     this.water.follow(p.x, p.z);
-    // While the first frames warm up, background work may take a larger slice.
-    const budget = this.frames < 20 ? Math.max(this.workBudgetMs, 10) : this.workBudgetMs;
+    // Before the first frame nothing is on screen to stall: work in big slices;
+    // while the first frames warm up, a larger slice than when riding.
+    const budget = !this.frames ? 24 : this.frames < 20 ? Math.max(this.workBudgetMs, 10) : this.workBudgetMs;
+    this.updateFocus(focus);
+    this.terrainStream.setView(this.container.clientHeight || 720, this.camera.fov);
+    // Until the first frame, the main thread also builds urgent nodes still waiting on a worker.
+    this.terrainStream.hedge = !this.frames;
     this.terrainStream.update(p, dt, budget);
     updateRoadChunks(this.roadNetwork, p.x, p.z);
     updateLods(this.lods, p.x, p.z);
@@ -362,15 +422,161 @@ export class GameRenderer {
     for (const system of this.systems) system.update(ctx);
     this.work.run(budget);
 
-    // Hold the first frame until the start scene's shaders are compiled (≤ 4 s).
-    if (!this.warm.ready && performance.now() - this.warm.since < 4000) return;
+    this.pumpUploads(this.frames < 20 ? UPLOAD_BUDGET_WARM : UPLOAD_BUDGET);
+    // Hold the first frame until the start scene's shaders are compiled and
+    // the terrain around the camera is there (bounded).
+    if (!this.frames) {
+      const waited = performance.now() - this.warm.since;
+      // Workers still building their world (or starved of CPU) must not hold
+      // up the start: past a short grace, build the island here instead.
+      const pool = streamWorkers();
+      if (this.islandTask && !this.islandTerrain && (!pool || pool.stats.ready === 0 || waited > ISLAND_HEDGE_MS)) {
+        this.islandTask.cancel();
+        this.islandTask = null;
+        this.setIslandTerrain(null, this.world, this.islandSegments);
+      }
+      const ready = this.warm.ready && this.islandWarm && !this.terrainStream.holesNear(p, FIRST_FRAME_TERRAIN);
+      if (!ready && waited < FIRST_FRAME_WAIT) return;
+    }
     this.applyPost();
     this.post.render(this.scene, this.camera);
-    if (!this.frames) this.firstFrameAt = performance.now();
+    if (!this.frames) {
+      this.firstFrameAt = performance.now();
+      // Streaming generation moves to workers from here on (see startStreamWorkers).
+      startStreamWorkers();
+    }
     this.frames += 1;
   }
 
   private tilt = 0;
+
+  /** The island tile's terrain mesh from worker data (or built inline). */
+  private setIslandTerrain(data: IslandTerrainData | null, world?: World, segments?: number) {
+    const t = data ? createTerrainMesh(data, this.islandHeightMap) : createTerrain(world!, segments!, this.islandHeightMap);
+    this.islandTerrain = t.mesh;
+    this.scene.add(t.mesh);
+    warmShaders(this.scene, t.mesh).then(() => (this.islandWarm = true));
+  }
+
+  /**
+   * Streaming focus: the camera plus the local rider's road ahead — about
+   * LOOKAHEAD_S seconds at the current speed — so work is ranked by when the
+   * rider will get there (a U-turn / route switch re-ranks the next frame).
+   */
+  private updateFocus(focus: RiderState) {
+    const f = this.work.focus;
+    const p = this.camera.position;
+    f.setCamera(p.x, p.y, p.z);
+    const route = this.world.routeById(focus.routeId);
+    const speed = Math.max(0, focus.speed);
+    const window = Math.min(LOOKAHEAD_MAX, Math.max(LOOKAHEAD_MIN, speed * LOOKAHEAD_S));
+    const pos = routePos(focus);
+    const a = this.aheadBuf;
+    let n = 0;
+    for (let s = 0; s <= window; s += LOOKAHEAD_STEP) {
+      route.sample(pos + s, this.sampleTmp);
+      a[n * 3] = this.sampleTmp.x;
+      a[n * 3 + 1] = this.sampleTmp.z;
+      a[n * 3 + 2] = s;
+      n += 1;
+    }
+    f.setAhead(a, n, speed, window);
+  }
+
+  /** Queue an object's meshes for a budgeted GPU pre-upload; resolves when all are up. */
+  private queueUpload(object: THREE.Object3D): Promise<void> {
+    const meshes: THREE.Object3D[] = [];
+    // Everything drawn by default once `object` itself is shown (its own visibility is ignored).
+    const walk = (o: THREE.Object3D) => {
+      const m = o as THREE.Mesh;
+      if ((m.isMesh || (o as THREE.Points).isPoints || (o as THREE.Line).isLine) && !(this.uploaded.has(m.geometry) && !(m as THREE.InstancedMesh).isInstancedMesh)) meshes.push(m);
+      for (const c of o.children) if (c.visible) walk(c);
+    };
+    walk(object);
+    if (!meshes.length) return Promise.resolve();
+    this.uploadStats.objects += 1;
+    return new Promise((resolve) => this.uploads.push({ meshes, resolve }));
+  }
+
+  private static bytesOf(m: THREE.Mesh) {
+    let b = 0;
+    const g = m.geometry;
+    for (const k in g.attributes) b += (g.attributes[k].array as ArrayLike<number> & { byteLength: number }).byteLength;
+    if (g.index) b += (g.index.array as unknown as { byteLength: number }).byteLength;
+    const im = m as THREE.InstancedMesh;
+    if (im.isInstancedMesh) b += im.instanceMatrix.array.byteLength + (im.instanceColor?.array.byteLength ?? 0);
+    return b;
+  }
+
+  /**
+   * Upload queued meshes' buffers, up to `budget` bytes this frame: draw them
+   * into a 1×1 target with one cheap shared material (buffers upload on first
+   * draw; the real materials were compiled by the shader warmer).
+   */
+  private pumpUploads(budget: number) {
+    if (!this.uploads.length) return;
+    const scene = this.uploadScene;
+    scene.matrixWorldAutoUpdate = false;
+    scene.overrideMaterial ??= new THREE.MeshBasicMaterial({ colorWrite: false, depthWrite: false, depthTest: false });
+    const restore: [THREE.Object3D, boolean, boolean][] = [];
+    const finished: (() => void)[] = [];
+    let bytes = 0;
+    while (this.uploads.length && bytes < budget) {
+      const job = this.uploads[0];
+      while (job.meshes.length && bytes < budget) {
+        const m = job.meshes.pop() as THREE.Mesh;
+        if (this.uploaded.has(m.geometry) && !(m as THREE.InstancedMesh).isInstancedMesh) continue;
+        this.uploaded.add(m.geometry);
+        bytes += GameRenderer.bytesOf(m);
+        m.updateMatrixWorld();
+        restore.push([m, m.visible, m.frustumCulled]);
+        m.visible = true;
+        m.frustumCulled = false;
+        // Drawn from the upload scene without re-parenting (only `children` is read).
+        scene.children.push(m);
+        this.uploadStats.meshes += 1;
+      }
+      if (!job.meshes.length) {
+        this.uploads.shift();
+        finished.push(job.resolve);
+      }
+    }
+    if (scene.children.length) {
+      const r = this.renderer;
+      const target = r.getRenderTarget();
+      const shadows = r.shadowMap.autoUpdate;
+      r.shadowMap.autoUpdate = false;
+      r.setRenderTarget(this.uploadTarget);
+      try {
+        r.render(scene, this.camera);
+      } finally {
+        r.setRenderTarget(target);
+        r.shadowMap.autoUpdate = shadows;
+        scene.children.length = 0;
+        for (const [m, v, fc] of restore) {
+          m.visible = v;
+          m.frustumCulled = fc;
+        }
+      }
+    }
+    this.uploadStats.bytes += bytes;
+    if (bytes > this.uploadStats.maxFrameBytes) this.uploadStats.maxFrameBytes = bytes;
+    for (const f of finished) f();
+  }
+
+  /** Dev stats: streaming + upload state (used by the perf scripts). */
+  streamStats() {
+    const pool = streamWorkers();
+    return {
+      terrain: { ...this.terrainStream.stats, buildMs: Math.round(this.terrainStream.stats.buildMs), worstMs: +this.terrainStream.stats.worstMs.toFixed(1) },
+      work: { ...this.work.stats, ms: Math.round(this.work.stats.ms), worstMs: +this.work.stats.worstMs.toFixed(1) },
+      workers: pool ? pool.stats : null,
+      uploads: { ...this.uploadStats, pending: this.uploads.length },
+      focus: { speed: +this.work.focus.speed.toFixed(1), window: Math.round(this.work.focus.window) },
+      kits: (this.systems.find((s) => s.name === "mainland-scene") as { stats?: unknown } | undefined)?.stats ?? null,
+      flora: (this.systems.find((s) => s.name === "flora-mainland") as { stats?: { worst: unknown; cells: number; inWorker: number } } | undefined)?.stats ?? null,
+    };
+  }
 
   /** Copy the atmosphere's grade into the post pipeline; tilt-shift in aerial cam. */
   private applyPost() {
@@ -408,6 +614,9 @@ export class GameRenderer {
     this.riders.forEach((v) => v.dispose());
     this.systems.forEach((s) => s.dispose?.());
     this.terrainStream.dispose();
+    this.uploadTarget.dispose();
+    for (const u of this.uploads) u.resolve();
+    this.uploads = [];
     this.post.dispose();
     this.scene.traverse((o) => {
       if (o instanceof THREE.Mesh) {

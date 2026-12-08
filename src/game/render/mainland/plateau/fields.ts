@@ -39,6 +39,8 @@ export type DistillerySpec = { x: number; z: number; /** Facing of the front (ya
 
 export type FieldDressingSpec = {
   fields: FieldSpec[];
+  /** Draw each field's own soil / stripe cover (default true). Off where the terrain already paints the field. */
+  ground?: boolean;
   hives?: HiveSpec[];
   distillery?: DistillerySpec;
 };
@@ -327,7 +329,7 @@ export function buildFieldDressing(ctx: SiteContext, spec: FieldDressingSpec): F
 
   for (const f of spec.fields) {
     const pitch = f.rowSpacing ?? (f.kind === "lavender" ? 1.8 : f.kind === "sunflower" ? 1.2 : 6);
-    fieldGround(sink, f, pitch, heightAt);
+    if (spec.ground !== false) fieldGround(sink, f, pitch, heightAt);
     if (f.kind === "hay") {
       if (!hay) continue;
       const [W, D] = f.size;

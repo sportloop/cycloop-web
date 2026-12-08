@@ -10,12 +10,24 @@ import { DIRT_UNIT, EDGE_UNIT, LANE_HALF, LAND_USES, getLandscape, type LandUse 
 
 const c = (hex: string) => new THREE.Color(hex);
 
+export type IslandTerrainData = {
+  segments: number;
+  position: Float32Array;
+  normal: Float32Array;
+  color: Float32Array;
+  terrace: Float32Array;
+  index: Uint32Array;
+  heights: Float32Array;
+};
+
 /**
- * Height-field terrain with painted vertex colours: beaches, meadows,
- * forest floor, dry grass on exposed slopes and rock on steep faces.
- * Underwater vertices are tinted by depth for a tropical shallows look.
+ * The island tile's vertex data (pure, deterministic — runs in the stream
+ * worker at load, see workers/tasks.ts, or inline): heights, normals and
+ * painted vertex colours — beaches, meadows, forest floor, dry grass on
+ * exposed slopes and rock on steep faces; underwater vertices are tinted by
+ * depth for a tropical shallows look.
  */
-export function createTerrain(world: World, segments = 360) {
+export function islandTerrainData(world: World, segments = 360): IslandTerrainData {
   const geometry = new THREE.PlaneGeometry(WORLD_SIZE, WORLD_SIZE, segments, segments);
   geometry.rotateX(-Math.PI / 2);
   const pos = geometry.attributes.position as THREE.BufferAttribute;
@@ -104,8 +116,35 @@ export function createTerrain(world: World, segments = 360) {
     colors[i * 3 + 1] = tmp.g;
     colors[i * 3 + 2] = tmp.b;
   }
-  geometry.setAttribute("color", new THREE.BufferAttribute(colors, 3));
-  geometry.setAttribute("terrace", new THREE.BufferAttribute(terrace, 1));
+  const index = new Uint32Array(geometry.index!.array);
+  return {
+    segments,
+    position: pos.array as Float32Array,
+    normal: normals.array as Float32Array,
+    color: colors,
+    terrace,
+    index,
+    heights,
+  };
+}
+
+export const islandTerrainTransfer = (d: IslandTerrainData): ArrayBuffer[] =>
+  [d.position, d.normal, d.color, d.terrace, d.index, d.heights].map((a) => a.buffer as ArrayBuffer);
+
+/** Height-field terrain for the island tile (synchronous: data generated inline). */
+export function createTerrain(world: World, segments = 360, heightMap?: THREE.DataTexture) {
+  return createTerrainMesh(islandTerrainData(world, segments), heightMap);
+}
+
+/** The island terrain mesh + sea heightmap from generated data (main thread); fills `into` if given. */
+export function createTerrainMesh(data: IslandTerrainData, into?: THREE.DataTexture) {
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute("position", new THREE.BufferAttribute(data.position, 3));
+  geometry.setAttribute("normal", new THREE.BufferAttribute(data.normal, 3));
+  geometry.setAttribute("color", new THREE.BufferAttribute(data.color, 3));
+  geometry.setAttribute("terrace", new THREE.BufferAttribute(data.terrace, 1));
+  geometry.setIndex(new THREE.BufferAttribute(data.index, 1));
+  geometry.computeBoundingSphere();
 
   const material = new THREE.MeshToonMaterial({ vertexColors: true, gradientMap: toonGradient() });
   setOutline(material, { thickness: 0 });
@@ -115,11 +154,15 @@ export function createTerrain(world: World, segments = 360) {
   const mesh = new THREE.Mesh(geometry, material);
   mesh.receiveShadow = true;
 
-
   // Heightmap for the sea shader (shore foam, shallows).
-  const n = segments + 1;
+  const n = data.segments + 1;
+  if (into) {
+    (into.image.data as Float32Array).set(data.heights);
+    into.needsUpdate = true;
+    return { mesh, heightMap: into };
+  }
   const heightData = new Float32Array(n * n);
-  heightData.set(heights);
+  heightData.set(data.heights);
   const heightMap = new THREE.DataTexture(heightData, n, n, THREE.RedFormat, THREE.FloatType);
   heightMap.magFilter = THREE.LinearFilter;
   heightMap.minFilter = THREE.LinearFilter;

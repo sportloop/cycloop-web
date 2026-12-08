@@ -12,6 +12,7 @@ import { bridgeName } from "../../roadBridges";
 import { KitBaker, kitLod, meshStats, resolvePath, samplePath, type Geo, type KitLamp, type ResolvedPath } from "../castle/common";
 import { placeLamp } from "../castle/furniture";
 import { buildBridge } from "../river";
+import { runSteps, type KitSteps } from "../steps";
 import type { KitBuild, SiteContext } from "../types";
 
 /**
@@ -78,7 +79,7 @@ export function causewayKit(world: World) {
     view: 1200,
     onIsland: true,
     hides: e.bridges.map((_, i) => bridgeName(e.id, i)),
-    build: (ctx: SiteContext) => buildCauseway(ctx, spec),
+    build: (ctx: SiteContext) => causewaySteps(ctx, spec),
   };
 }
 
@@ -87,6 +88,11 @@ export function causewayKit(world: World) {
 // ---------------------------------------------------------------------------
 
 export function buildCauseway(ctx: SiteContext, spec: CausewaySpec): CausewayBuild {
+  return runSteps(causewaySteps(ctx, spec));
+}
+
+/** `buildCauseway`, sliced (see mainland/steps.ts). */
+export function* causewaySteps(ctx: SiteContext, spec: CausewaySpec): KitSteps<CausewayBuild> {
   const rng = createRng(ctx.seed * 31 + 7);
   const root = new THREE.Group();
   root.name = "causeway-kit";
@@ -147,6 +153,7 @@ export function buildCauseway(ctx: SiteContext, spec: CausewaySpec): CausewayBui
     };
     let prevWall: THREE.Vector3 | null = null;
     for (let d = 0; d <= P.length; d += STATION) {
+      if (d % (STATION * 8) === 0) yield;
       const s = samplePath(P, d);
       const nx = -s.tz * side;
       const nz = s.tx * side;
@@ -192,6 +199,7 @@ export function buildCauseway(ctx: SiteContext, spec: CausewaySpec): CausewayBui
     flushWall();
   }
   // Lamps: staggered sides, arms over the road.
+  yield;
   {
     let side = 1;
     for (let d = 30; d < P.length - 30; d += LAMP_EVERY / 2) {
@@ -208,6 +216,7 @@ export function buildCauseway(ctx: SiteContext, spec: CausewaySpec): CausewayBui
   }
 
   // --- The boat-channel arch ----------------------------------------------------
+  yield;
   for (const [a, b] of spec.decks) {
     const sa = samplePath(P, a);
     const sb = samplePath(P, b);
@@ -253,6 +262,7 @@ export function buildCauseway(ctx: SiteContext, spec: CausewaySpec): CausewayBui
   }
 
   // --- Gull Rock: lay-by, hut, beacon, jetty, boats, anglers ----------------------
+  yield;
   {
     const nx = -gs.tz * gullSide;
     const nz = gs.tx * gullSide;
@@ -344,6 +354,7 @@ export function buildCauseway(ctx: SiteContext, spec: CausewaySpec): CausewayBui
   }
 
   // --- Birds on the sandbars, flats and islets ---------------------------------------
+  yield;
   {
     const spots: { x: number; z: number; n: number; r: number }[] = [
       ...CAUSEWAY_SANDBARS.map((b) => ({ x: b.x, z: b.z, n: 5, r: b.rx * 0.6 })),
@@ -382,6 +393,7 @@ export function buildCauseway(ctx: SiteContext, spec: CausewaySpec): CausewayBui
   }
 
   // --- Name boards at both ends ------------------------------------------------------
+  yield;
   for (const [d, dir] of [
     [26, 1],
     [P.length - 40, -1],
@@ -396,7 +408,8 @@ export function buildCauseway(ctx: SiteContext, spec: CausewaySpec): CausewayBui
     baker.geo(nameBoard(dir > 0 ? "THE CAUSEWAY" : "THE CAUSEWAY", 4.4, "#2f5f8a", dir > 0 ? "CYCLOOP ISLAND 3.4 KM" : "SALTWIND STRAND 3.4 KM"), new THREE.Matrix4().compose(v3(x, Math.min(s.y, H(x, z)), z), new THREE.Quaternion().setFromAxisAngle(UPV, yaw), v3(1, 1, 1)), "solid");
   }
 
-  const built = baker.build("causeway");
+  yield;
+  const built = yield* baker.buildSteps("causeway");
   root.add(built.root);
   const lod = kitLod(built, DETAIL_FAR, DETAIL_FAR);
   const stats = meshStats(root);

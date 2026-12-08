@@ -222,6 +222,12 @@ export class Route {
    * Set by the route registry (route roads can be narrower lanes).
    */
   halfWidths: Float32Array = new Float32Array(0);
+  /**
+   * Cross slope per sample (rise per metre to the right of travel: a rider
+   * `lateral` m right of the centreline rides `lateral · bank` m higher);
+   * empty = flat everywhere. Set by the route registry (velodrome banking).
+   */
+  banks: Float32Array = new Float32Array(0);
 
   /**
    * Either a control-point loop (built into a centreline here) or an already
@@ -330,6 +336,15 @@ export class Route {
     if (!this.halfWidths.length) return 4;
     const i = Math.floor(wrap(distance, this.length) / this.step) % this.count;
     return this.halfWidths[i];
+  }
+
+  /** Cross slope (rise per metre to the right of travel) at `distance`. */
+  bankAt(distance: number): number {
+    if (!this.banks.length) return 0;
+    const d = wrap(distance, this.length) / this.step;
+    const i = Math.floor(d) % this.count;
+    const n = (i + 1) % this.count;
+    return this.banks[i] + (this.banks[n] - this.banks[i]) * (d - Math.floor(d));
   }
 
   /** Rolling-resistance multiplier at `distance` (packed gravel ≈ 2.5× smooth asphalt). */

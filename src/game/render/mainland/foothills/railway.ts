@@ -87,7 +87,7 @@ function box(w: number, h: number, d: number, x: number, y: number, z: number, h
 }
 
 /** Ballast + sleepers + rails for a straight piece in local frame (x along, rail top at y). */
-function trackPiece(out: Geo[], len: number, y: number, rng: () => number, disused: boolean) {
+export function trackPiece(out: Geo[], len: number, y: number, rng: () => number, disused: boolean) {
   out.push(box(len, 0.28, 3.0, 0, y - 0.45, 0, disused ? "#8d8378" : "#7d7872"));
   const n = Math.max(1, Math.round(len / 0.7));
   for (let i = 0; i < n; i++) {
@@ -472,7 +472,7 @@ export function buildRailTrack(ctx: SiteContext, spec: RailTrackSpec): KitBuild 
 // ---------------------------------------------------------------------------
 // Steam train
 
-function locoGeometry(): Geo {
+export function locoGeometry(): Geo {
   const P: Geo[] = [];
   const add = (g: Geo, hex: string) => P.push(paint(g, hex));
   const BLACK = "#2a2830";
@@ -513,7 +513,7 @@ function locoGeometry(): Geo {
   return mergeVC(P);
 }
 
-function tenderGeometry(): Geo {
+export function tenderGeometry(): Geo {
   const P: Geo[] = [];
   const add = (g: Geo, hex: string) => P.push(paint(g, hex));
   add(new THREE.BoxGeometry(5.6, 2.0, 2.6).translate(0, 2.0, 0), "#2f6a4f");
@@ -527,8 +527,8 @@ function tenderGeometry(): Geo {
   return mergeVC(P);
 }
 
-const CAR_LEN = 12;
-function carGeometry(): { body: Geo; windows: Geo } {
+export const CAR_LEN = 12;
+export function carGeometry(): { body: Geo; windows: Geo } {
   const P: Geo[] = [];
   const Wn: Geo[] = [];
   const add = (g: Geo, hex: string) => P.push(paint(g, hex));

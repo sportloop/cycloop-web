@@ -1,5 +1,5 @@
 import * as THREE from "three";
-import { addFloraKeepOut } from "../../flora";
+import { runSteps, type KitSteps } from "../steps";
 import { createRng } from "../../../core/math";
 import { bakedMaterial, clothMaterial } from "../../props/kit";
 import type { KitBuild, PathXZ, SiteContext } from "../types";
@@ -9,6 +9,7 @@ import {
   Corridors,
   KitBaker,
   Occupancy,
+  keepOutSteps,
   kitLod,
   lotLevel,
   nearestOnPath,
@@ -72,6 +73,11 @@ const BUNT_SETS: string[][] = [
 type House = { x: number; z: number; y: number; yaw: number; w: number; d: number; floors: number; edge?: SquareEdge; side?: number; road?: number; along?: number; cafe: boolean };
 
 export function buildMarketTown(ctx: SiteContext, spec: MarketTownSpec): MarketTownBuild {
+  return runSteps(marketTownSteps(ctx, spec));
+}
+
+/** `buildMarketTown`, sliced (see mainland/steps.ts). */
+export function* marketTownSteps(ctx: SiteContext, spec: MarketTownSpec): KitSteps<MarketTownBuild> {
   const rng = createRng(ctx.seed ^ 0x6d61726b);
   const W = spec.size?.w ?? 60;
   const D = spec.size?.d ?? 44;
@@ -199,6 +205,7 @@ export function buildMarketTown(ctx: SiteContext, spec: MarketTownSpec): MarketT
     const ry = edgeYaw(e);
     let a = -e.len / 2 - 4;
     while (a < e.len / 2 + 4) {
+      yield;
       const w = 5.4 + rng() * 2.2;
       const d = 9 + rng() * 2;
       const c = edgePt(e, a + w / 2, d / 2);
@@ -207,7 +214,8 @@ export function buildMarketTown(ctx: SiteContext, spec: MarketTownSpec): MarketT
     }
   }
 
-  roads.forEach((road, ri) => {
+  for (let ri = 0; ri < roads.length; ri++) {
+    const road = roads[ri];
     for (const side of [-1, 1]) {
       let d = 0;
       while (d < road.length) {
@@ -232,21 +240,24 @@ export function buildMarketTown(ctx: SiteContext, spec: MarketTownSpec): MarketT
         const lz = -Math.sin(ry);
         let u = -total / 2;
         const dep = 8 + rng() * 2;
-        widths.forEach((w, i) => {
+        for (let i = 0; i < widths.length; i++) {
+          const w = widths[i];
           const cu = u + w / 2;
           u += w;
           const hd = dep + (i % 2) * 0.4;
           const off = half + walk + hd / 2 + (i % 2) * 0.1;
           const x = s.x + nx * off + lx * cu;
           const z = s.z + nz * off + lz * cu;
-          if (Math.hypot(x - cx, z - cz) > radius || inSquare(x, z, 1)) return;
+          if (Math.hypot(x - cx, z - cz) > radius || inSquare(x, z, 1)) continue;
+          yield;
           addHouse(x, z, ry, w, hd, 0.22, { side, road: ri, along: d + total / 2 + cu * side });
-        });
+        }
         d += total + 1.5 + rng() * 5;
       }
     }
-  });
+  }
 
+  yield;
   // ------------------------------------------------------------ square paving
   const plaza = pavedRect(ctx, cx, cz, yaw, W, D, cobbleRoadMaterial({ anisotropy: spec.anisotropy, style: "plaza" }), 0.04);
   plaza.name = "town-plaza";
@@ -294,8 +305,10 @@ export function buildMarketTown(ctx: SiteContext, spec: MarketTownSpec): MarketT
   }
 
   // Café terraces, bike racks and parked road bikes in front of cafés / shops.
+  yield;
   for (const h of houses) {
     if (!h.cafe && !(h.edge && rng() < 0.3)) continue;
+    yield;
     const fx = Math.sin(h.yaw);
     const fz = Math.cos(h.yaw);
     const rx = Math.cos(h.yaw);
@@ -339,6 +352,7 @@ export function buildMarketTown(ctx: SiteContext, spec: MarketTownSpec): MarketT
   {
     let count = 0;
     for (const vRow of [-D / 2 + 9, D / 2 - 9, -D / 2 + 14.5, D / 2 - 14.5]) {
+      yield;
       for (let u = -W / 2 + 7; u <= W / 2 - 7 && count < 10; u += 3.3) {
         const p = toW(u, vRow);
         if (!squareSpot(p.x, p.z, 1.6, 0.8)) continue;
@@ -357,6 +371,7 @@ export function buildMarketTown(ctx: SiteContext, spec: MarketTownSpec): MarketT
   }
 
   // Lamps: banner lamps round the square, wrought-iron lamps along the streets.
+  yield;
   for (const e of edges) {
     for (const a of [-e.len / 2 + 2.5, 0, e.len / 2 - 2.5]) {
       const p = edgePt(e, a, -2.2);
@@ -382,6 +397,7 @@ export function buildMarketTown(ctx: SiteContext, spec: MarketTownSpec): MarketT
   });
 
   // Pavements along the streets in town (kerbed, pale stone).
+  yield;
   {
     const parts: Geo[] = [];
     const pave = new THREE.Color("#ddd1bb");
@@ -443,6 +459,7 @@ export function buildMarketTown(ctx: SiteContext, spec: MarketTownSpec): MarketT
     });
     for (const p of parts) baker.geo(p, undefined, "solid", bakedMaterial(), false);
   }
+  yield;
 
   // Bunting across the streets and over the square.
   {
@@ -510,7 +527,8 @@ export function buildMarketTown(ctx: SiteContext, spec: MarketTownSpec): MarketT
   }
 
   // ------------------------------------------------------------ assemble
-  const built = baker.build("market-town");
+  yield;
+  const built = yield* baker.buildSteps("market-town");
   const root = built.root;
   root.add(plaza);
   const win = buildWindowGlow(windows, "market-town-windows");
@@ -518,7 +536,7 @@ export function buildMarketTown(ctx: SiteContext, spec: MarketTownSpec): MarketT
   const lod = kitLod(built, spec.detailFar ?? 170, spec.lodFar ?? 120);
   const stats = meshStats(root);
   // Keep ground cover off the square, the house lots and the furniture.
-  addFloraKeepOut([...occ.items, { x: spec.center.x, z: spec.center.z, r: Math.hypot(W, D) / 2 }]);
+  yield* keepOutSteps([...occ.items, { x: spec.center.x, z: spec.center.z, r: Math.hypot(W, D) / 2 }]);
   return {
     object: root,
     update: (_t, camera) => lod(camera),

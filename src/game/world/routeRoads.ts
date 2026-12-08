@@ -45,6 +45,12 @@ export type RoadSection = {
   to?: number;
   /** Temporary connection (see mainlandRoads.ts), to be replaced in a later round. */
   provisional?: boolean;
+  /**
+   * The road network draws no surface / markings for this section (a feature
+   * kit draws the riding surface — e.g. the velodrome's banked track) and
+   * the terrain isn't graded under it.
+   */
+  hidden?: boolean;
 };
 
 export type RouteRoadSpec = {
@@ -73,6 +79,12 @@ export type RouteRoadSpec = {
   /** Elevation smoothing window (m). */
   smoothing?: number;
   provisional?: boolean;
+  /**
+   * Exact riding-surface height where a feature kit owns the surface (null
+   * elsewhere): overrides the graded profile there, and its cross slope is
+   * the road's banking (`RouteRoad.bank`).
+   */
+  surfaceAt?: (x: number, z: number) => number | null;
 };
 
 /** A built road: an open centreline sampled every `step` m. */
@@ -92,6 +104,10 @@ export type RouteRoad = {
   /** Spans (m along this road) carried on a deck over water: no terrain grading there. */
   bridges: [number, number][];
   provisional?: boolean;
+  /** No surface / markings from the road network (see `RoadSection.hidden`). */
+  hidden?: boolean;
+  /** Cross slope per sample (rise per metre to the right of the road's direction); absent = flat. */
+  bank?: Float32Array;
   count: number;
   length: number;
   xs: Float32Array;
@@ -589,6 +605,7 @@ function buildRoad(
     if (b) ys[i] += (b.y - ys[i]) * (1 - smoothstep(10, 16, length - s));
     ys[i] = Math.max(minE, ys[i]);
   }
+  const bank = pinSurface(spec, xs, zs, ys, txs, tzs);
   const road: RouteRoad = {
     id: spec.id,
     name: spec.name,
@@ -600,6 +617,7 @@ function buildRoad(
     closed: false,
     bridges: spec.sections ? [] : findBridges(spec, xs, zs, ys, naturalHeight),
     provisional: spec.provisional,
+    bank,
     count,
     length,
     xs,
@@ -646,6 +664,7 @@ function buildClosedRoad(spec: RouteRoadSpec, naturalHeight: (x: number, z: numb
   };
   ys = circ(circ(circ(ys)));
   gradeCap(ys, (spec.maxGrade ?? 0.12) * ROAD_STEP, true);
+  const bank = pinSurface(spec, xs, zs, ys, txs, tzs);
   const road: RouteRoad = {
     id: spec.id,
     name: spec.name,
@@ -655,6 +674,7 @@ function buildClosedRoad(spec: RouteRoadSpec, naturalHeight: (x: number, z: numb
     closed: true,
     bridges: findBridges(spec, xs, zs, ys, naturalHeight),
     provisional: spec.provisional,
+    bank,
     count,
     length: count * ROAD_STEP,
     xs,
@@ -692,6 +712,8 @@ function cutSections(spec: RouteRoadSpec, road: RouteRoad, marks: number[]): Rou
       chainFrom: i0 * ROAD_STEP,
       bridges: [],
       provisional: sec.provisional ?? spec.provisional,
+      hidden: sec.hidden,
+      bank: road.bank?.slice(i0, i1 + 1),
       count,
       length: (count - 1) * ROAD_STEP,
       xs,
@@ -701,11 +723,35 @@ function cutSections(spec: RouteRoadSpec, road: RouteRoad, marks: number[]): Rou
       tzs: slice(road.tzs),
     };
     if (sec.style === "bridge-wood" || sec.style === "bridge-stone") part.bridges = [[0, part.length]];
+    // Hidden sections: a kit's structure carries them (no grading anywhere along them, ends included).
+    else if (sec.hidden) part.bridges = [[-20, part.length + 20]];
     else part.bridges = findBridges(spec, xs, zs, ys, naturalHeightRef!); // causeways: only where `waterAt` says (boat channels)
     out.push(part);
     i0 = i1;
   });
   return out;
+}
+
+/**
+ * Where `spec.surfaceAt` gives a height, the road rides exactly on it; the
+ * surface's cross slope there (over the road's width) is the road's bank.
+ */
+function pinSurface(spec: RouteRoadSpec, xs: Float32Array, zs: Float32Array, ys: Float32Array, txs: Float32Array, tzs: Float32Array): Float32Array | undefined {
+  const at = spec.surfaceAt;
+  if (!at) return undefined;
+  const bank = new Float32Array(xs.length);
+  for (let i = 0; i < xs.length; i += 1) {
+    const y = at(xs[i], zs[i]);
+    if (y === null) continue;
+    ys[i] = y;
+    // Right of travel: (−tz, tx).
+    const rx = -tzs[i];
+    const rz = txs[i];
+    const r = at(xs[i] + rx * 2, zs[i] + rz * 2);
+    const l = at(xs[i] - rx * 2, zs[i] - rz * 2);
+    if (r !== null && l !== null) bank[i] = (r - l) / 4;
+  }
+  return bank;
 }
 
 /** Natural height used by `cutSections` (set per build). */

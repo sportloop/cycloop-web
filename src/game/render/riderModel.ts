@@ -1,6 +1,7 @@
 import * as THREE from "three";
 import type { RiderProfile, RiderState } from "../core/types";
 import { bikeForRider, colorsForRider, disposeBikeBuild } from "./bikes";
+import { compactBike, type BikeSkin } from "./bikes/compact";
 import type { BikeAnchors, BikeBuild, BikeCategory } from "./bikes/types";
 import { BONE, DIM, createBody } from "./rider/body";
 import { hashString, resolveLook, type RiderLook } from "./rider/look";
@@ -131,6 +132,24 @@ function lampMounts(category: BikeCategory, an: BikeAnchors) {
 }
 const lampFrame = new THREE.Matrix4();
 
+/**
+ * Distance LOD (metres from the camera). A rider is two skinned draw calls
+ * (body + compacted bike, one shadow call each) plus wordmark decals near the
+ * camera. Every LOD is an index range of the same buffers (`setDrawRange`):
+ *  - < LOD_DETAIL: full detail.
+ *  - LOD_DETAIL…LOD_FAR: bike without its small parts (spokes, chain, cables…).
+ *  - > LOD_FAR: vertex-clustered body + bike (~half the triangles).
+ * Decals go beyond LOD_EXTRAS. Shadows never draw the bike's small parts and
+ * use the far LOD for far riders.
+ */
+const LOD_EXTRAS = 45;
+const LOD_DETAIL = 55;
+const LOD_FAR = 80;
+const camPos = new THREE.Vector3();
+const meshPos = new THREE.Vector3();
+type Range = { start: number; count: number };
+const setRange = (g: THREE.BufferGeometry, r: Range) => g.setDrawRange(r.start, r.count);
+
 export class RiderView {
   readonly root = new THREE.Group();
   readonly look: RiderLook;
@@ -140,6 +159,12 @@ export class RiderView {
   private anchors: BikeAnchors;
   private bones: THREE.Bone[];
   private body: THREE.SkinnedMesh;
+  private bikeSkin: BikeSkin;
+  private bikeMesh: THREE.SkinnedMesh | null;
+  private extrasOn = true;
+  private far = false;
+  /** Multiplies camera distance for LOD selection (debug: >1 forces coarser LODs). */
+  static lodScale = 1;
   private label: THREE.Sprite | null = null;
   private seed: number;
   /** World-space lamp mounts, refreshed by `update` (read by the night lighting). */
@@ -190,12 +215,33 @@ export class RiderView {
       pulse: !!showLabel && this.seed % 4 === 1,
       seed: (this.seed % 997) / 997,
     };
+    // One lit mesh for the whole bike (skinned to the part roots), + a few extras.
+    this.bikeSkin = compactBike(this.bike);
     this.bikeRig.add(this.bike.frame, this.bike.rearWheel, this.bike.frontWheel, ...this.bike.cranks);
     this.model.add(this.bikeRig);
 
-    const { mesh, bones } = createBody(this.look, this.model);
+    const { mesh, bones, bikeMesh } = createBody(this.look, this.model, this.bikeSkin);
     this.body = mesh;
     this.bones = bones;
+    this.bikeMesh = bikeMesh;
+    // Distance LOD: chosen by the main camera, applied per pass.
+    const bodyLod = mesh.geometry.userData.lod as { full: Range; low: Range };
+    mesh.onBeforeRender = (_r, _s, camera) => {
+      const d = this.cameraDistance(camera) * RiderView.lodScale;
+      this.far = d > LOD_FAR;
+      setRange(mesh.geometry, this.far ? bodyLod.low : bodyLod.full);
+      // Takes effect next frame (the render list is already built).
+      this.setExtras(d < LOD_EXTRAS);
+    };
+    mesh.onBeforeShadow = () => setRange(mesh.geometry, this.far ? bodyLod.low : bodyLod.full);
+    if (bikeMesh) {
+      const { ranges } = this.bikeSkin;
+      bikeMesh.onBeforeRender = (_r, _s, camera) => {
+        const d = this.cameraDistance(camera) * RiderView.lodScale;
+        setRange(bikeMesh.geometry, d > LOD_FAR ? ranges.low : d > LOD_DETAIL ? ranges.major : ranges.full);
+      };
+      bikeMesh.onBeforeShadow = () => setRange(bikeMesh.geometry, this.far ? ranges.low : ranges.major);
+    }
 
     this.model.scale.setScalar(profile.height / 178);
     this.root.add(this.model);
@@ -555,12 +601,29 @@ export class RiderView {
     b.scale.setScalar(1);
   }
 
+  private cameraDistance(camera: THREE.Camera) {
+    camPos.setFromMatrixPosition(camera.matrixWorld);
+    meshPos.setFromMatrixPosition(this.model.matrixWorld);
+    return camPos.distanceTo(meshPos);
+  }
+
+  private setExtras(on: boolean) {
+    if (on === this.extrasOn) return;
+    this.extrasOn = on;
+    for (const m of this.bikeSkin.extras) {
+      // Glow lenses stay (they read at night from far away); decals go.
+      if (m.userData.lodKeep) continue;
+      m.visible = on;
+    }
+  }
+
   setLabelVisible(visible: boolean) {
     if (this.label) this.label.visible = visible;
   }
 
   dispose() {
     disposeBikeBuild(this.bike);
+    this.bikeSkin.geometry.dispose();
     this.body.geometry.dispose();
     this.body.skeleton.dispose();
     if (this.label) {

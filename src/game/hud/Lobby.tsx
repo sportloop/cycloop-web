@@ -1,5 +1,7 @@
 "use client";
 
+import { useMemo, useState } from "react";
+
 import type { Workout } from "@/machines/types";
 import WorkoutPreview from "@/modules/workout/WorkoutPreview";
 import type { Route } from "../core/route";
@@ -9,6 +11,8 @@ import { DevicesPanel } from "./DevicesPanel";
 import { formatDuration, formatDistance } from "./format";
 import { glass } from "./Hud";
 import type { StoredRiderSettings } from "./settings";
+import { RouteDetails, RouteList, useMediaQuery, useWorldMap, WorldMap } from "./worldmap";
+import { ROUTE_COLOUR } from "./worldmap/theme";
 
 export type WorkoutOption = { id: string; workout: Workout; duration: number };
 
@@ -18,82 +22,6 @@ function Field({ label, children }: { label: string; children: React.ReactNode }
       <span className="text-[0.55rem] uppercase tracking-[0.2em] text-white/45 font-bold">{label}</span>
       <div className="mt-1">{children}</div>
     </label>
-  );
-}
-
-/** Pick a course and which way round to ride it. */
-function RoutePicker({ routes, value, onChange }: { routes: Route[]; value: string; onChange: (id: string) => void }) {
-  const byId = new Map(routes.map((r) => [r.id, r]));
-  const selected = byId.get(value) ?? routes[0];
-  // One card per course (its forward route); direction is a toggle.
-  const courses = routes.filter((r) => !r.reverse || !r.oppositeId || !byId.has(r.oppositeId));
-  const courseOf = (r: Route) => (r.reverse && r.oppositeId && byId.has(r.oppositeId) ? byId.get(r.oppositeId)! : r);
-  const current = courseOf(selected);
-  const reverse = current.oppositeId ? byId.get(current.oppositeId) : undefined;
-  return (
-    <div className="space-y-2">
-      {courses.map((course) => {
-        const active = course.id === current.id;
-        const shown = active ? selected : course;
-        const len = formatDistance(shown.length);
-        return (
-          <button
-            key={course.id}
-            type="button"
-            onClick={() => onChange(active ? selected.id : course.id)}
-            className={`w-full text-left rounded-xl border px-3 py-2 transition ${
-              active ? "border-white/40 bg-white/[0.1]" : "border-white/10 bg-white/[0.03] hover:bg-white/[0.06]"
-            }`}
-          >
-            <div className="flex items-baseline justify-between gap-2">
-              <span className="text-sm font-black">{shown.name}</span>
-              <span className="text-[0.65rem] font-bold text-white/50 tabular-nums">
-                {len.value} {len.unit} · {Math.round(shown.totalAscent)} m ↑
-              </span>
-            </div>
-            <div className="mt-0.5 text-[0.65rem] text-white/45 leading-snug">{shown.description}</div>
-            <div className="mt-1 flex flex-wrap gap-1">
-              {shown.gravelShare > 0 && (
-                <span className="rounded px-1.5 py-0.5 text-[0.55rem] font-black uppercase tracking-wider bg-amber-500/25 text-amber-200">
-                  Gravel {Math.round(shown.gravelShare * 100)}%
-                </span>
-              )}
-              {shown.segments.map((seg) => (
-                <span
-                  key={seg.id}
-                  className={`rounded px-1.5 py-0.5 text-[0.55rem] font-black uppercase tracking-wider ${
-                    seg.kind === "climb" ? "bg-red-500/25 text-red-200" : "bg-green-500/25 text-green-200"
-                  }`}
-                >
-                  {seg.name}
-                </span>
-              ))}
-            </div>
-          </button>
-        );
-      })}
-      {reverse && (
-        <div className="grid grid-cols-2 gap-1 rounded-xl bg-white/[0.05] p-1" role="radiogroup" aria-label="Direction">
-          {[
-            { label: "Forward", route: current },
-            { label: "Reverse", route: reverse },
-          ].map((o) => (
-            <button
-              key={o.route.id}
-              type="button"
-              role="radio"
-              aria-checked={selected.id === o.route.id}
-              onClick={() => onChange(o.route.id)}
-              className={`rounded-lg py-1.5 text-xs font-black transition ${
-                selected.id === o.route.id ? "bg-white text-black" : "text-white/60 hover:text-white"
-              }`}
-            >
-              {o.label}
-            </button>
-          ))}
-        </div>
-      )}
-    </div>
   );
 }
 
@@ -130,13 +58,32 @@ export function Lobby({
   const climb = route.segments.find((s) => s.kind === "climb");
   const chosen = workouts.find((w) => w.id === selectedWorkout);
 
+  // World map: data-driven from the live world (new routes / roads / regions appear on their own).
+  const { data, terrain } = useWorldMap();
+  const offered = useMemo(() => {
+    const ids = new Set(routes.map((r) => r.id));
+    return data.routes.filter((r) => ids.has(r.id));
+  }, [data, routes]);
+  const mapRoute = offered.find((r) => r.id === route.id) ?? offered[0];
+  const opposite = mapRoute?.route.oppositeId ? offered.find((r) => r.id === mapRoute.route.oppositeId) ?? null : null;
+  const [hover, setHover] = useState<string | null>(null);
+  const [showMap, setShowMap] = useState(true);
+  const wide = useMediaQuery("(min-width: 1024px)");
+  const pick = (id: string) => set("routeId", id);
+  const mapData = useMemo(() => ({ ...data, routes: offered }), [data, offered]);
+
+  const map = (cls: string) => (
+    <WorldMap data={mapData} terrain={terrain} selectedId={route.id} hoverId={hover} onSelect={pick} onHover={setHover} className={cls} />
+  );
+  const details = mapRoute && <RouteDetails route={mapRoute} reverse={opposite} onSelect={pick} />;
+
   return (
-    <div className="absolute inset-0 flex items-start justify-start p-3 md:p-6 pointer-events-none">
-      <div className={`${glass} pointer-events-auto rounded-3xl w-full max-w-md p-5 md:p-6 space-y-5 text-white max-h-full overflow-y-auto`}>
+    <div className="absolute inset-0 flex items-start justify-start gap-4 p-3 md:p-6 pointer-events-none">
+      <div className={`${glass} pointer-events-auto rounded-3xl w-full max-w-md shrink-0 p-5 md:p-6 space-y-5 text-white max-h-full overflow-y-auto`}>
         <div>
-          <div className="text-[0.6rem] uppercase tracking-[0.3em] text-white/45 font-bold">Cycloop World</div>
-          <h1 className="text-3xl font-display font-black leading-tight">Cycloop Island</h1>
-          <div className="flex gap-3 mt-1 text-xs text-white/60 font-bold">
+          <div className="text-[0.6rem] uppercase tracking-[0.3em] text-white/45 font-bold">Cycloopia</div>
+          <h1 className="text-3xl font-display font-black leading-tight">{mapRoute?.regions[mapRoute.regions.length - 1] ?? "Cycloop Island"}</h1>
+          <div className="flex flex-wrap gap-x-3 mt-1 text-xs text-white/60 font-bold">
             <span>
               {length.value} {length.unit} loop
             </span>
@@ -151,11 +98,19 @@ export function Lobby({
           </div>
         </div>
 
+        {/* Narrow screens: the map lives in the panel. Wide: in its own card (details move here when it's hidden). */}
+        {(!wide || !showMap) && mapRoute && (
+          <section className="space-y-3">
+            {!wide && map("h-64 sm:h-80 w-full rounded-2xl ring-1 ring-white/15")}
+            {details}
+          </section>
+        )}
+
         {/* Not a <Field> (a <label>): it holds several buttons. */}
         <section>
-          <span className="text-[0.55rem] uppercase tracking-[0.2em] text-white/45 font-bold">Route</span>
-          <div className="mt-1">
-            <RoutePicker routes={routes} value={route.id} onChange={(id) => set("routeId", id)} />
+          <span className="text-[0.55rem] uppercase tracking-[0.2em] text-white/45 font-bold">Where to ride</span>
+          <div className="mt-1.5">
+            <RouteList routes={offered} selectedId={route.id} onSelect={pick} onHover={setHover} />
           </div>
         </section>
 
@@ -284,6 +239,65 @@ export function Lobby({
           ← → change lane · U U-turn · C cycle camera · G customise · Space pause
         </div>
       </div>
+
+      {wide && mapRoute && showMap && (
+        <div className={`${glass} pointer-events-auto mt-10 flex h-[calc(100%-2.5rem)] min-w-0 max-w-[1100px] flex-1 flex-col overflow-hidden rounded-3xl text-white`}>
+          <div className="flex items-center justify-between gap-3 px-5 pt-3 pb-2">
+            <div className="flex items-baseline gap-3">
+              <span className="font-display text-lg font-black tracking-tight">World map</span>
+              <span className="hidden xl:inline text-[0.6rem] font-bold text-white/40">Click a route to pick it · drag to explore · scroll to zoom</span>
+            </div>
+            <div className="flex items-center gap-3">
+              <Legend />
+              <button
+                type="button"
+                onClick={() => setShowMap(false)}
+                className="rounded-full bg-white/[0.08] px-3 py-1 text-[0.65rem] font-black text-white/70 hover:text-white focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-300"
+              >
+                3D preview
+              </button>
+            </div>
+          </div>
+          {map("min-h-0 flex-1 mx-3 rounded-2xl ring-1 ring-white/15")}
+          <div className="px-5 py-3">{details}</div>
+        </div>
+      )}
+      {wide && !showMap && (
+        <button
+          type="button"
+          onClick={() => setShowMap(true)}
+          className={`${glass} pointer-events-auto ml-auto mt-10 rounded-full px-4 py-2 text-xs font-black text-white/80 hover:text-white focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-300`}
+        >
+          Show world map
+        </button>
+      )}
+    </div>
+  );
+}
+
+function Legend() {
+  return (
+    <div className="hidden lg:flex items-center gap-3 text-[0.58rem] font-bold text-white/55" aria-hidden>
+      <span className="flex items-center gap-1">
+        <span className="h-1.5 w-5 rounded-full" style={{ background: ROUTE_COLOUR }} />
+        Route
+      </span>
+      <span className="flex items-center gap-1">
+        <span className="h-2.5 w-2.5 rounded-full bg-white" style={{ backgroundImage: "radial-gradient(#ef4444 1px, transparent 1.3px)", backgroundSize: "4px 4px" }} />
+        KOM
+      </span>
+      <span className="flex items-center gap-1">
+        <span className="h-2.5 w-2.5 rounded-full bg-green-500" />
+        Sprint
+      </span>
+      <span className="flex items-center gap-1">
+        <span className="h-1 w-5 rounded-full" style={{ background: "repeating-linear-gradient(90deg,#e7c08a 0 4px,transparent 4px 7px)" }} />
+        Gravel
+      </span>
+      <span className="flex items-center gap-1">
+        <span className="h-2.5 w-4 rounded-sm" style={{ background: "repeating-linear-gradient(35deg,#a9d79a 0 3px,#fff 3px 5px)" }} />
+        Coming soon
+      </span>
     </div>
   );
 }

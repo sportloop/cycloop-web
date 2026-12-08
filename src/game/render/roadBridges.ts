@@ -168,6 +168,8 @@ export function createBridgeDecks(world: World): THREE.Group {
   setOutline(material, { thickness: 0.003 });
   material.userData.nightLit = true;
   for (const e of world.roads.edges) {
+    // Hidden edges (velodrome track, drawbridge): their kit draws the structure.
+    if (e.hidden) continue;
     e.bridges.forEach(([s0, s1], i) => {
       const mesh = new THREE.Mesh(buildSpan(world, e, s0, s1), material);
       mesh.name = bridgeName(e.id, i);

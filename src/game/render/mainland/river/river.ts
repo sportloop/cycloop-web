@@ -1,4 +1,5 @@
 import * as THREE from "three";
+import { runSteps, type KitSteps } from "../steps";
 import type { KitBuild, PathXZ, SiteContext } from "../types";
 import { Scatter, type DressingKind } from "./dressing";
 import { bankMaterial, riverWaterMaterial, tickRiverTime, type WaterLook } from "./materials";
@@ -114,6 +115,11 @@ export type RiverInfo = {
 export type RiverBuild = KitBuild & { river: RiverInfo };
 
 export function buildRiver(ctx: SiteContext, spec: RiverSpec): RiverBuild {
+  return runSteps(riverSteps(ctx, spec));
+}
+
+/** `buildRiver`, sliced (see mainland/steps.ts): water rings / bank stations a batch per step. */
+export function* riverSteps(ctx: SiteContext, spec: RiverSpec): KitSteps<RiverBuild> {
   const step = spec.step ?? 2.5;
   const st = resample(spec.path, step);
   const L = st.length;
@@ -123,6 +129,7 @@ export function buildRiver(ctx: SiteContext, spec: RiverSpec): RiverBuild {
 
   // ------------------------------------------------------------------ levels
   const levels = computeLevels(ctx, spec, st, widthFn, weirs);
+  yield;
   const levelAt = (s: number) => {
     const f = clamp(s / st.step, 0, st.count - 1);
     const i = Math.min(st.count - 2, Math.floor(f));
@@ -161,6 +168,7 @@ export function buildRiver(ctx: SiteContext, spec: RiverSpec): RiverBuild {
   const wPos = new Float32Array(R * cols * 3);
   const wAttr = new Float32Array(R * cols * 4);
   for (let r = 0; r < R; r += 1) {
+    if (r % 40 === 39) yield;
     const s = rings[r];
     const p = sampleAt(st, s);
     const hw = widthFn(s) / 2 + overlap;
@@ -221,6 +229,7 @@ export function buildRiver(ctx: SiteContext, spec: RiverSpec): RiverBuild {
     const grassy = new THREE.Color("#a9bf72");
     const tmp = new THREE.Color();
     for (let k = 0; k < st.count; k += 1) {
+      if (k % 120 === 119) yield;
       const s = k * st.step;
       const p = sampleAt(st, s);
       const hw = widthFn(s) / 2;
@@ -281,9 +290,12 @@ export function buildRiver(ctx: SiteContext, spec: RiverSpec): RiverBuild {
   }
 
   // ------------------------------------------------------------------ dressing
+  yield;
   const scatter = new Scatter();
   if (spec.dressing !== false) dressRiver(ctx, spec, st, widthFn, levels, roughAt, scatter);
+  yield;
   const dressing = scatter.build("river-dressing");
+  yield;
 
   const group = new THREE.Group();
   group.name = "river";

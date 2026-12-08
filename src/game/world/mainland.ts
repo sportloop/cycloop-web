@@ -32,6 +32,10 @@ import {
 } from "./mainlandLayout";
 import { catmull, PolyIndex, resample } from "./polyIndex";
 import { mapToWorld } from "./regions";
+import { gapsPads, pinRailEnds } from "./terrain/gaps";
+import { cadenceTerrain, cadenceZones } from "./terrain/cadence";
+import { ashcrownGround, ashcrownShape } from "./terrain/ashcrown";
+import { featuresTerrain, featuresZones } from "./terrain/features";
 
 /**
  * Grand Cycloop terrain: an analytic, deterministic height function (no
@@ -280,7 +284,7 @@ function preValley(x: number, z: number): number {
   const cd = Math.hypot(x - CITY[0], z - CITY[1]);
   if (cd < CITY_R * 1.8 && sd > 0) h = lerp(h, 5.5 + nDetail(x / 400, z / 400) * 1.2, 1 - smoothstep(CITY_R, CITY_R * 1.8, cd));
   // Mount Ashcrown (lifts the sea floor near the north coast into cliffs).
-  h += volcano(x, z) * smoothstep(-900, 300, sd);
+  h += ashcrownShape(x, z, volcano(x, z)) * smoothstep(-900, 300, sd); // re-shaped for the summit road (world/terrain/ashcrown.ts)
   return h;
 }
 
@@ -383,6 +387,8 @@ const PAD_SPECS: Pad[] = [
     blend: 180,
     rect: { hl: AIRFIELD.length / 2 + 80, hw: 70, angle: AIRFIELD.angle },
   },
+  // Railway termini + the lavender distillery's yard (world/terrain/gaps.ts).
+  ...gapsPads(),
 ];
 
 let pads: Pad[] | null = null;
@@ -487,6 +493,8 @@ export function getRailway(): RailwayProfile {
     }
   }
   for (let i = 0; i < n; i += 1) ys[i] = (up[i] + lo[i]) / 2;
+  // Termini at grade (world/terrain/gaps.ts).
+  pinRailEnds(ys, step, (i) => g[i]);
   // Level crossing: pin the bed to the ground there, blended in at ≤ 2% extra grade.
   {
     let ip = 0;
@@ -563,6 +571,9 @@ export function mainlandAffects(x: number, z: number) {
 export function mainlandHeight(x: number, z: number): number {
   if (!mainlandAffects(x, z)) return SEA_FLOOR;
   let h = padded(x, z);
+  // Port Cadence: Harbour Hill, the sea walls, docks and marina (world/terrain/cadence.ts).
+  h = cadenceTerrain(x, z, h);
+  h = ashcrownGround(x, z, h, padded); // Ashcrown road bench (world/terrain/ashcrown.ts)
   // Railway bed: cuttings and embankments (not where it bridges / tunnels).
   const rh = rail.nearest(x, z);
   if (rh) {
@@ -618,6 +629,8 @@ export function mainlandHeight(x: number, z: number): number {
     }
   }
   if (x > CW_BOX.minX && x < CW_BOX.maxX && z > CW_BOX.minZ && z < CW_BOX.maxZ) h = causewayShallows(x, z, h);
+  // Gorge, white cliffs, saltings (world/terrain/features.ts).
+  h = featuresTerrain(x, z, h);
   return h;
 }
 
@@ -790,5 +803,7 @@ export function mainlandZones(x: number, z: number, out: MainlandZones = createZ
   const rg = ridgeLine.nearest(x, z);
   out.ridge = rg ? Math.exp(-((rg.d / 260) ** 2)) : 0;
   out.vineyard = 1 - smoothstep(220, 620, Math.hypot(x - WINERY[0], z - WINERY[1]));
+  featuresZones(x, z, out);
+  cadenceZones(x, z, out);
   return out;
 }

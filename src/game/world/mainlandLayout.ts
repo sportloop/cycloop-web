@@ -64,9 +64,14 @@ export const VILLAGE_NAMES = ["Brisa", "Ostrella", "Calcavento"];
 /** Hilltop winery and its vineyard slopes (south-facing, above the coast road). */
 export const WINERY = M(720, 652);
 
-/** Railway: Port Cadence station → across the plateau, over the valley, to the Saltwind halt. */
+/**
+ * Railway: Port Cadence station (terminus at grade on the city's western
+ * edge, beside the coast road) → across the plateau, over the valley, to the
+ * Saltwind halt (terminus just short of the dune road). Both ends are pinned
+ * to the ground (world/terrain/gaps.ts); the steam train shuttles between them.
+ */
 export const RAILWAY = Ms([
-  [848, 560], [820, 548], [760, 540], [700, 532], [640, 524], [590, 518], [540, 516], [500, 516], [460, 511], [430, 505], [398, 499],
+  [862, 563], [848, 560], [820, 548], [760, 540], [700, 532], [640, 524], [590, 518], [540, 516], [500, 516], [460, 511], [436, 506],
 ]);
 
 /** Where the railway crosses the strade road at grade (the rail bed is pinned to the ground here). */
@@ -90,10 +95,69 @@ export const AIRFIELD = { centre: M(618, 585), angle: -1.25, length: 1000, width
 export const CITY = M(882, 505);
 export const STADIUM = M(926, 532);
 
-/** Port Cadence crit circuit (closed loop of city streets). */
-export const CRIT_LOOP = Ms([
-  [862, 484], [882, 479], [904, 485], [909, 500], [904, 515], [882, 520], [861, 515], [855, 500],
-]);
+/**
+ * Corner polygon → closed spline control points with tight rounded corners
+ * (tangent points + arc midpoint at each corner of radius `r`, and a point
+ * every ~110 m along the straights so they stay straight).
+ */
+function roundedLoop(corners: [number, number, number][]): XZ[] {
+  const n = corners.length;
+  const out: XZ[] = [];
+  for (let k = 0; k < n; k += 1) {
+    const [px, pz] = corners[(k - 1 + n) % n];
+    const [cx, cz, r] = corners[k];
+    const [qx, qz] = corners[(k + 1) % n];
+    const li = Math.hypot(cx - px, cz - pz);
+    const lo = Math.hypot(qx - cx, qz - cz);
+    const ix = (cx - px) / li;
+    const iz = (cz - pz) / li;
+    const ox = (qx - cx) / lo;
+    const oz = (qz - cz) / lo;
+    const turn = Math.acos(Math.max(-1, Math.min(1, ix * ox + iz * oz)));
+    const t = r * Math.tan(turn / 2);
+    // Arc midpoint: from the corner towards the inside, r (1/cos(θ/2) − 1) short of the corner.
+    const bx = ox - ix;
+    const bz = oz - iz;
+    const bl = Math.hypot(bx, bz) || 1;
+    const m = r / Math.cos(turn / 2) - r;
+    out.push([cx - ix * t, cz - iz * t], [cx + (bx / bl) * m, cz + (bz / bl) * m], [cx + ox * t, cz + oz * t]);
+    const tn = corners[(k + 1) % n][2] * Math.tan(turn / 2);
+    const free = lo - t - tn;
+    const pieces = Math.floor(free / 110);
+    for (let j = 1; j <= pieces; j += 1) {
+      const f = t + (free * j) / (pieces + 1);
+      out.push([cx + ox * f, cz + oz * f]);
+    }
+  }
+  return out;
+}
+
+/**
+ * Port Cadence crit circuit: a technical downtown street circuit (~3.2 km,
+ * twelve tight corners) — the long north street past the start/finish
+ * (the west road joins it at its middle), the cobbled east street, a jog
+ * round the harbour quarter, the south street (the coast road joins it)
+ * and a chicane through the old town on the west side. Corner polygon
+ * [x, z, corner radius] in world metres; the north / south streets run along
+ * the planned junctions (map y 481 / 519).
+ */
+const CRIT_N = M(0, 481)[1];
+const CRIT_S = M(0, 519)[1];
+export const CRIT_CORNERS: [number, number, number][] = [
+  [8680, CRIT_N, 14],
+  [9180, CRIT_N, 14],
+  [9180, -7650, 12],
+  [9330, -7650, 12],
+  [9330, -7330, 12],
+  [9130, -7330, 12],
+  [9130, CRIT_S, 14],
+  [8680, CRIT_S, 14],
+  [8680, -7380, 12],
+  [8580, -7380, 12],
+  [8580, -7640, 12],
+  [8680, -7640, 12],
+];
+export const CRIT_LOOP: XZ[] = roundedLoop(CRIT_CORNERS);
 
 /**
  * Causeway: from the strand's south end (B) round the mainland's south-west
