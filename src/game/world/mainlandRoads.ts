@@ -14,6 +14,10 @@ import {
 import { causewayChannelAt, causewayDeckAt, channelHalf, riverAt, riverPoint, RIVER_LENGTH } from "./mainland";
 import { mapToWorld } from "./regions";
 import { NORTH_ROAD, type RouteRoadSpec } from "./routeRoads";
+import { cadenceRoadSpecs } from "./roads/cadence";
+import { featureRoadSpecs, gorgeValleyVia, southCoastVia } from "./roads/features";
+import { ashcrownRoadSpecs } from "./roads/ashcrown";
+import { gapsRoadSpecs, lagoonRoadLeadVia } from "./roads/gaps";
 
 /**
  * The mainland's road graph (planning map: docs/cycloopia-map.py) plus the
@@ -180,6 +184,8 @@ export function mainlandRoadSpecs(naturalHeight: (x: number, z: number) => numbe
   const tTown = riverT([TOWN[0] - 600, TOWN[1]]);
   const tMouth = riverT(J.towpathSouth);
   const tow = towpathLine(tTown + 140, tMouth - 160, 160);
+  const coastCliffs = southCoastVia();
+  const bLead = lagoonRoadLeadVia();
 
   return [
     {
@@ -240,21 +246,21 @@ export function mainlandRoadSpecs(naturalHeight: (x: number, z: number) => numbe
       from: { edge: R.west, at: NODE.B },
       to: { edge: R.crit, at: J.critSouth },
       via: [
-        M(398, 712),
+        // Leaves B square to the strand / causeway (no hairpin onto the causeway): world/roads/gaps.ts.
+        ...bLead,
         M(440, 724),
         M(480, 728),
         NODE.D, // 3
-        M(580, 736),
-        M(620, 738),
-        M(700, 722),
-        NODE.E, // 7
+        // Clifftop road over the white cliffs and the fishing cove (world/roads/features.ts).
+        ...coastCliffs,
+        NODE.E, // 4 + coastCliffs.length
         M(828, 648),
         M(856, 596),
         M(872, 548),
       ],
       sections: [
-        { id: R.lagoonRoad, name: "Lagoon Road", style: "route", to: 4 },
-        { id: R.southCoast, name: "South Coast Road", style: "route", to: 7 },
+        { id: R.lagoonRoad, name: "Lagoon Road", style: "route", to: 3 + bLead.length },
+        { id: R.southCoast, name: "South Coast Road", style: "route", to: 3 + bLead.length + coastCliffs.length },
         { id: R.cadenceCoast, name: "Cadence Coast Road", style: "route", provisional: true },
       ],
       minElevation: 2.6,
@@ -270,7 +276,8 @@ export function mainlandRoadSpecs(naturalHeight: (x: number, z: number) => numbe
       style: "route",
       from: { edge: R.west, at: NODE.V },
       to: { edge: R.coast, at: NODE.D },
-      via: [M(580, 420), M(560, 448), J.plateauWest, M(533, 505), M(525, 550), M(527, 590), TOWN, M(531, 650), M(534, 690), M(538, 712)],
+      // Through Cadence Gorge on the east-bank ledge (world/roads/features.ts).
+      via: [M(580, 420), M(560, 448), J.plateauWest, ...gorgeValleyVia(), TOWN, M(531, 650), M(534, 690), M(538, 712)],
       minElevation: 2.6,
       minAt: riverClearance,
       waterAt,
@@ -428,5 +435,13 @@ export function mainlandRoadSpecs(naturalHeight: (x: number, z: number) => numbe
       maxGrade: 0.13,
       smoothing: 60,
     },
+    // Port Cadence streets: boulevard, harbour road, velodrome loop, pier (world/roads/cadence.ts).
+    ...cadenceRoadSpecs(),
+    // Gorge, dam road, Via Recta, saltings boardwalk, strand pier (world/roads/features.ts).
+    ...featureRoadSpecs(naturalHeight),
+    // Mount Ashcrown: summit climb from V, back road to Wf, Wf link (world/roads/ashcrown.ts).
+    ...ashcrownRoadSpecs(),
+    // Airfield Lane: Via Recta → past the airfield gate → strade loop (world/roads/gaps.ts).
+    ...gapsRoadSpecs(),
   ];
 }

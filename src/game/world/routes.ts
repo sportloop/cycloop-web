@@ -4,6 +4,9 @@ import type { SegmentDefinition } from "../core/segments";
 import { LOOP_ROAD, type RoadNetwork } from "./roadNetwork";
 import { FARM_GRAVEL, HARBOUR_FRONT, JUNCTIONS, NORTH_ROAD } from "./routeRoads";
 import { MAINLAND_JUNCTIONS as MJ, MAINLAND_ROADS as MR } from "./mainlandRoads";
+import { cadenceRoutes } from "./routes/cadence";
+import { ashcrownRoutes } from "./routes/ashcrown";
+import { featureRoutes } from "./routes/features";
 
 /**
  * Routes are data over the road graph (world/roadNetwork.ts): an ordered,
@@ -583,6 +586,12 @@ export const ROUTE_DEFINITIONS: RouteDefinition[] = [
       { of: "dune-sprint", id: "marram-sprint", name: "Marram Sprint" },
     ],
   },
+  // Port Cadence: crit, Harbour Hill, Stadium Finish (world/routes/cadence.ts).
+  ...cadenceRoutes(),
+  // Mount Ashcrown: Ashcrown Ascent / Loop and their reverses (world/routes/ashcrown.ts).
+  ...ashcrownRoutes(),
+  // Gorge & Dam, Clifftop Classic, Saltwind & Saltings and their reverses (world/routes/features.ts).
+  ...featureRoutes(),
 ];
 
 // ---------------------------------------------------------------------------
@@ -940,6 +949,26 @@ export function buildRoutes(roads: RoadNetwork, input: RouteDefinition[] = ROUTE
         halves.fill(half, i0, i1);
       }
       route.halfWidths = halves;
+    }
+    // Banking (the velodrome): the edge's cross slope, mirrored when ridden against it.
+    if (legs.some((l) => roads.edge(l.edge)?.bank)) {
+      const banks = new Float32Array(route.count);
+      for (const leg of legs) {
+        const e = roads.edge(leg.edge);
+        if (!e?.bank) continue;
+        const i0 = Math.max(0, Math.round(leg.routeFrom / route.step));
+        const i1 = Math.min(route.count, Math.round(leg.routeTo / route.step));
+        const L = e.line;
+        const len = L.closed ? L.count * L.step : (L.count - 1) * L.step;
+        for (let i = i0; i < i1; i += 1) {
+          const u = ((i * route.step - leg.routeFrom) / (leg.routeTo - leg.routeFrom || 1)) * leg.span;
+          let s = leg.edgeFrom + leg.dir * u;
+          s = L.closed ? wrap(s, len) : Math.max(0, Math.min(len, s));
+          const k = Math.min(L.count - 1, Math.round(s / L.step));
+          banks[i] = e.bank[k] * leg.dir;
+        }
+      }
+      route.banks = banks;
     }
     route.segments = typeof def.segments === "function" ? def.segments(route, legs) : def.segments.map((s) => ({ ...s }));
     routes.push(route);

@@ -253,6 +253,10 @@ export type RoadEdge = {
   chain?: string;
   /** Temporary connection, to be replaced in a later round. */
   provisional?: boolean;
+  /** A feature kit draws this edge's riding surface (no surface / markings / junction mouths here). */
+  hidden?: boolean;
+  /** Cross slope per centreline sample (rise per metre to the right of the edge's direction); absent = flat. */
+  bank?: Float32Array;
 };
 
 type NodeRowKind = "taper" | "flush" | "gore";
@@ -503,6 +507,8 @@ export function buildRoadNetwork(loopRoad: Route, traffic: TrafficNetwork, pathS
         bridges: r.bridges,
         chain: r.chain,
         provisional: r.provisional,
+        hidden: r.hidden,
+        bank: r.bank,
         kind,
         closed: false,
         surface: r.surface,
@@ -922,7 +928,11 @@ const norm2 = (x: number, z: number): [number, number] => {
  * are the dirt-lane junctions (world/landscape.ts); `ground` is the rendered
  * terrain height (bell-mouths drape down onto it).
  */
-export function buildRoadGeometry(net: RoadNetwork, lanes: LaneMouth[], ground: (x: number, z: number) => number, laneHalf: number): RoadGeometry {
+export function buildRoadGeometry(full: RoadNetwork, lanes: LaneMouth[], ground: (x: number, z: number) => number, laneHalf: number): RoadGeometry {
+  // Hidden edges (a kit draws their surface) and junctions on them contribute nothing.
+  const net: RoadNetwork = full.edges.some((e) => e.hidden)
+    ? { ...full, edges: full.edges.filter((e) => !e.hidden), tees: full.tees.filter((t) => !t.parent.hidden && !t.branch.hidden) }
+    : full;
   const surfaces: RoadSurface[] = [];
   const strokes: Stroke[] = [];
   const islands: IslandSection[][] = [];

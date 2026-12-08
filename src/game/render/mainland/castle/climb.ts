@@ -1,5 +1,5 @@
 import * as THREE from "three";
-import { addFloraKeepOut } from "../../flora";
+import { runSteps, type KitSteps } from "../steps";
 import { createRng } from "../../../core/math";
 import { at, paint, paintBy } from "../../props/countryside-geo";
 import { clothMaterial, merge, mergeCloth, pbox, pcyl } from "../../props/kit";
@@ -10,6 +10,7 @@ import {
   Corridors,
   KitBaker,
   Occupancy,
+  keepOutSteps,
   kitLod,
   lotLevel,
   nearestOnPath,
@@ -203,6 +204,11 @@ function wallSegment(L: number, h: number, foundation: number): Geo[] {
 // ---------------------------------------------------------------- builder
 
 export function buildCastleClimb(ctx: SiteContext, spec: CastleClimbSpec): CastleClimbBuild {
+  return runSteps(castleClimbSteps(ctx, spec));
+}
+
+/** `buildCastleClimb`, sliced (see mainland/steps.ts). */
+export function* castleClimbSteps(ctx: SiteContext, spec: CastleClimbSpec): KitSteps<CastleClimbBuild> {
   const rng = createRng(ctx.seed ^ 0x63617374);
   const rw = spec.roadWidth ?? 8;
   const shoulder = spec.shoulder ?? 1.4;
@@ -260,6 +266,7 @@ export function buildCastleClimb(ctx: SiteContext, spec: CastleClimbSpec): Castl
   yard.name = "castle-courtyard";
 
   // Keep inside the loop.
+  yield;
   {
     const free = rMin - half - 2.5;
     const K = Math.max(8, Math.min(18, free * 1.35));
@@ -359,6 +366,7 @@ export function buildCastleClimb(ctx: SiteContext, spec: CastleClimbSpec): Castl
   const gateAng = Math.atan2(castleGate.z - cz, castleGate.x - cx);
 
   // Curtain wall + towers (gap for the castle gatehouse).
+  yield;
   {
     const gh = gatehouseGeometry(open, 6, true);
     const ry = yawFacing(-castleGate.tx, -castleGate.tz); // gate front faces down the climb
@@ -394,6 +402,7 @@ export function buildCastleClimb(ctx: SiteContext, spec: CastleClimbSpec): Castl
     const N = Math.max(6, Math.round((span * Rw) / 26));
     const pts: { x: number; z: number }[] = [sideA];
     for (let i = 1; i < N; i++) {
+      yield;
       const a = a0 + dir * (span * i) / N;
       const r = Rw * (1 + Math.sin(i * 2.3) * 0.04);
       pts.push({ x: cx + Math.cos(a) * r, z: cz + Math.sin(a) * r });
@@ -401,6 +410,7 @@ export function buildCastleClimb(ctx: SiteContext, spec: CastleClimbSpec): Castl
     pts.push(sideB);
     const H = 8.5;
     for (let i = 0; i + 1 < pts.length; i++) {
+      yield;
       const p = pts[i];
       const q = pts[i + 1];
       const len = Math.hypot(q.x - p.x, q.z - p.z);
@@ -441,6 +451,7 @@ export function buildCastleClimb(ctx: SiteContext, spec: CastleClimbSpec): Castl
       { a: gateAng - Math.PI * 0.55, kind: "smithy" },
     ];
     for (const pl of places) {
+      yield;
       if (bandW < 5) break;
       const depth = Math.min(bandW, pl.kind === "hall" ? 8 : 6);
       const len = pl.kind === "hall" ? 18 : 11;
@@ -496,12 +507,14 @@ export function buildCastleClimb(ctx: SiteContext, spec: CastleClimbSpec): Castl
       [gateAng + Math.PI * 1.2, "harbour-crates"],
     ];
     for (const [a, id] of extras) {
+      yield;
       const p = yardSpot(a, bandMid - 0.5);
       if (!corr.clear(p.x, p.z, 1.4, 0.5) || !occ.free(p.x, p.z, 1.4)) continue;
       baker.object(prop(id, rng), p.x, ctx.heightAt(p.x, p.z) + 0.04, p.z, yawFacing(cx - p.x, cz - p.z));
       occ.add(p.x, p.z, 1.4);
     }
     for (let k = 0; k < 6; k++) {
+      yield;
       const a = gateAng + 0.6 + k * 0.85;
       const p = yardSpot(a, bandMid + 1);
       if (!corr.clear(p.x, p.z, 1.2, 0.5) || !occ.free(p.x, p.z, 1.2)) continue;
@@ -510,6 +523,7 @@ export function buildCastleClimb(ctx: SiteContext, spec: CastleClimbSpec): Castl
     }
     // Lamps round the courtyard (outside edge of the loop).
     for (let k = 0; k < 6; k++) {
+      yield;
       const s = samplePath(loop, (loop.length * (k + 0.5)) / 6);
       const ox = s.x - cx;
       const oz = s.z - cz;
@@ -531,6 +545,7 @@ export function buildCastleClimb(ctx: SiteContext, spec: CastleClimbSpec): Castl
     };
     const facingIn = (p: { x: number; z: number }) => yawFacing(cx - p.x, cz - p.z);
     for (const da of [0.3, -0.3, 0.45, -0.45, 0.6, -0.6]) {
+      yield;
       const p = spot(gateAng + da, bandMid, 3.9);
       if (!p) continue;
       baker.geo(komPodiumGeometry(rng), m4.makeRotationY(facingIn(p)).setPosition(p.x, yardY(p.x, p.z), p.z), "solid");
@@ -657,6 +672,7 @@ export function buildCastleClimb(ctx: SiteContext, spec: CastleClimbSpec): Castl
 
   // ------------------------------------------------------------ town gate + walls
   const gate = samplePath(climb, gateAt);
+  yield;
   {
     const ry = yawFacing(-gate.tx, -gate.tz);
     const gh0 = gatehouseGeometry(open, 4, false);
@@ -669,6 +685,7 @@ export function buildCastleClimb(ctx: SiteContext, spec: CastleClimbSpec): Castl
     occ.add(gate.x, gate.z, 1);
     // Banners hanging on the gate towers.
     for (const sx of [-1, 1]) {
+      yield;
       const f = flagCloth(4.2, 1.6, sx > 0 ? ["#c23a32", "#f6c945"] : ["#2f5a9a", "#fbf6ec"], true, sx);
       f.rotateZ(-Math.PI / 2);
       const fm = new THREE.Matrix4().makeRotationY(ry).setPosition(gate.x, gate.y, gate.z);
@@ -678,6 +695,7 @@ export function buildCastleClimb(ctx: SiteContext, spec: CastleClimbSpec): Castl
     }
     // Lamps just outside the gate.
     for (const sx of [-1, 1]) {
+      yield;
       const s2 = samplePath(climb, gateAt - 9);
       const x = s2.x - s2.tz * sx * (half + 0.6);
       const z = s2.z + s2.tx * sx * (half + 0.6);
@@ -688,6 +706,7 @@ export function buildCastleClimb(ctx: SiteContext, spec: CastleClimbSpec): Castl
     // Wall runs both ways along the terrain contour.
     const H = 7;
     for (const side of [-1, 1]) {
+      yield;
       let px = gate.x + Math.cos(ry) * side * (gh.width / 2 - 0.4);
       let pz = gate.z - Math.sin(ry) * side * (gh.width / 2 - 0.4);
       let dx = Math.cos(ry) * side;
@@ -746,6 +765,7 @@ export function buildCastleClimb(ctx: SiteContext, spec: CastleClimbSpec): Castl
 
   // ------------------------------------------------------------ tight houses near the bottom
   for (const side of [-1, 1]) {
+    yield;
     let d = housesFrom + rng() * 4;
     while (d < housesTo) {
       if (Math.abs(d - gateAt) < 14) {
@@ -792,6 +812,7 @@ export function buildCastleClimb(ctx: SiteContext, spec: CastleClimbSpec): Castl
     const { s, nx, nz } = nrm(d, side);
     occ.add(s.x + nx * (half + 0.55), s.z + nz * (half + 0.55), r);
   };
+  yield;
   {
     // Hillside chapel facing the road, with a short paved path and cypresses at the door.
     let done = false;
@@ -801,6 +822,7 @@ export function buildCastleClimb(ctx: SiteContext, spec: CastleClimbSpec): Castl
     const mid = (midFrom + midTo) / 2;
     cands.sort((a, b) => Math.abs(a.d - mid) - Math.abs(b.d - mid));
     for (const { d, side } of cands) {
+      yield;
       if (done) break;
       const { s, nx, nz } = nrm(d, side);
       const ry = yawFacing(-nx, -nz);
@@ -850,6 +872,7 @@ export function buildCastleClimb(ctx: SiteContext, spec: CastleClimbSpec): Castl
       done = true;
     }
   }
+  yield;
   {
     // Wayside shrines and spectators' terraces on the bank, the wall opened in front of them.
     const span = midTo - midFrom;
@@ -899,12 +922,14 @@ export function buildCastleClimb(ctx: SiteContext, spec: CastleClimbSpec): Castl
   }
 
   // ------------------------------------------------------------ low walls, steps, lamps, cypresses along the climb
+  yield;
   {
     const startD = housesTo + 4;
     const endD = gateD - 12;
     const stairsAt: number[] = [];
     for (let d = startD + 40; d < endD - 30; d += 110 + rng() * 60) stairsAt.push(d);
     for (const side of [-1, 1]) {
+      yield;
       const parts: Geo[] = [];
       const off = half + 0.55;
       const step = 3;
@@ -969,6 +994,7 @@ export function buildCastleClimb(ctx: SiteContext, spec: CastleClimbSpec): Castl
     });
     // Cypress avenue on the banks (outside the low walls), with a few gaps.
     for (let d = startD + 6; d < endD; d += 11 + rng() * 7) {
+      yield;
       if (rng() < 0.18) continue;
       for (const side of [-1, 1]) {
         if (rng() < 0.3) continue;
@@ -984,6 +1010,7 @@ export function buildCastleClimb(ctx: SiteContext, spec: CastleClimbSpec): Castl
     // Lamps on the lower climb (houses section), alternating sides.
     let side = 1;
     for (let d = housesFrom + 10; d < housesTo; d += 30) {
+      yield;
       if (Math.abs(d - gateAt) < 12) continue;
       side = -side;
       const s = samplePath(climb, d);
@@ -997,9 +1024,11 @@ export function buildCastleClimb(ctx: SiteContext, spec: CastleClimbSpec): Castl
 
   // ------------------------------------------------------------ middle of the climb, after the walls:
   // terraced olive gardens on the banks, heraldic banners and lanterns along the road.
+  yield;
   {
     const garden = (d: number, side: number) => Math.sin(d * 0.019 + side * 1.7) + Math.sin(d * 0.047 + side) * 0.5 > -0.45;
     for (const side of [-1, 1]) {
+      yield;
       const walls: Geo[] = [];
       for (let k = 0; k < 3; k++) {
         const off = half + 7 + k * 6.5;
@@ -1046,6 +1075,7 @@ export function buildCastleClimb(ctx: SiteContext, spec: CastleClimbSpec): Castl
     // Banners on tall poles, alternating sides, behind the low wall.
     let i = 0;
     for (let d = midFrom + 10; d < gateD - 14; d += 34) {
+      yield;
       const side = i % 2 ? 1 : -1;
       i += 1;
       const { s, nx, nz } = nrm(d, side);
@@ -1062,6 +1092,7 @@ export function buildCastleClimb(ctx: SiteContext, spec: CastleClimbSpec): Castl
     // Lanterns: a wrought-iron lamp every ~60 m, alternating, arm over the road.
     let side = side0;
     for (let d = midFrom + 25; d < midTo; d += 60) {
+      yield;
       side = -side;
       const { s, nx, nz } = nrm(d, side);
       const x = s.x + nx * (half + 1.1);
@@ -1072,10 +1103,11 @@ export function buildCastleClimb(ctx: SiteContext, spec: CastleClimbSpec): Castl
     }
   }
 
+  yield;
   if (flagParts.length) baker.geo(mergeCloth(flagParts), undefined, "solid", clothMaterial(), false);
 
   // ------------------------------------------------------------ assemble
-  const built = baker.build("castle-climb");
+  const built = yield* baker.buildSteps("castle-climb");
   const root = built.root;
   root.add(yard);
   const win = buildWindowGlow(windows, "castle-climb-windows");
@@ -1083,7 +1115,7 @@ export function buildCastleClimb(ctx: SiteContext, spec: CastleClimbSpec): Castl
   const lod = kitLod(built, spec.detailFar ?? 170, spec.lodFar ?? 120);
 
   // No grass/flowers/trees sprouting through the courtyard paving or the props.
-  addFloraKeepOut([...occ.items, { x: cx, z: cz, r: Rw }]);
+  yield* keepOutSteps([...occ.items, { x: cx, z: cz, r: Rw }]);
   return {
     object: root,
     update: (_t, camera) => lod(camera),

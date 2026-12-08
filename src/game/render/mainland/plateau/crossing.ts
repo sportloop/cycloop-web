@@ -37,6 +37,13 @@ export type LevelCrossingSpec = {
   period?: number;
   /** Train livery colour. */
   trainColour?: string;
+  /**
+   * The line's own timetable instead of the kit's demo train: seconds since
+   * the train's front reached the road (`tau`, negative before) and how long
+   * it takes to clear it. The kit's train is then not drawn (the real one
+   * runs through).
+   */
+  schedule?: (time: number) => { tau: number; clear: number };
 };
 
 export type CrossingState = {
@@ -63,8 +70,8 @@ export type LevelCrossingBuild = KitBuild & {
 const TRAIN_SPEED = 28; // m/s
 
 /** Barrier / light timeline relative to the moment the train front reaches the road (τ = 0). */
-function timeline(tau: number, trainLen: number) {
-  const clear = (trainLen + 4) / TRAIN_SPEED;
+function timeline(tau: number, trainLen: number, clearAfter?: number) {
+  const clear = clearAfter ?? (trainLen + 4) / TRAIN_SPEED;
   const warnFrom = -15;
   const lowerFrom = -12;
   const downBy = -6;
@@ -391,6 +398,11 @@ export function buildLevelCrossing(ctx: SiteContext, spec: LevelCrossingSpec): L
   const trainLen = train.length;
 
   const state = (time: number): CrossingState & { dir: number; front: number } => {
+    if (spec.schedule) {
+      const p = spec.schedule(time);
+      const tl = timeline(p.tau, trainLen, p.clear);
+      return { warning: tl.warning, barrier: tl.barrier, train: null, closed: tl.barrier > 0.5 || tl.onRoad, dir: 1, front: 0 };
+    }
     const k = Math.floor(time / period);
     const local = time - k * period;
     const dir = k % 2 ? -1 : 1;

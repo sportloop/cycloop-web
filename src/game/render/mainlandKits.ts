@@ -4,14 +4,23 @@ import { CITY, STRAND, TOWN } from "../world/mainlandLayout";
 import { MAINLAND_ROADS as MR } from "../world/mainlandRoads";
 import { getMainlandSites, type MainlandSites } from "../world/mainlandSites";
 import type { RoadEdge, RoadNetwork } from "../world/roadNetwork";
-import { planSignage, signGraphFromRoadNetwork, type SignPlace } from "../world/signage";
+import type { SignagePlan } from "../world/signage";
 import type { SegmentDefinition } from "../core/segments";
-import { buildCastleClimb, buildMarketTown, type KitLamp } from "./mainland/castle";
+import { castleClimbSteps, marketTownSteps, type KitLamp } from "./mainland/castle";
 import { buildHotSprings, buildLavaField, buildRailTrack, buildRailTunnelPortal, buildRailwayViaduct, buildVineyardTerraces, buildWindFarm, buildWinery } from "./mainland/foothills";
 import { buildAirfield, buildLevelCrossing, buildStadium, buildStradeDressing, buildVillage, type VillageStyle } from "./mainland/plateau";
-import { buildBridge, buildRiver, buildTowpath, buildWatermill, buildWeir, planTowpath } from "./mainland/river";
-import { buildSegmentFurniture, buildSignage } from "./mainland/signage";
+import { buildBridge, buildTowpath, buildWatermill, buildWeir, planTowpath, riverSteps } from "./mainland/river";
+import { buildSegmentFurniture, signageSteps } from "./mainland/signage";
 import { causewayKit } from "./mainland/causeway";
+import { featureKitFactories, featureRiverClear } from "./mainland/features";
+import { crossingSchedule, gapsFieldKits, gapsRailwayKits } from "./mainland/gaps";
+import { AIRFIELD_ROAD_OFFSET } from "../world/roads/gaps";
+import { velodrome } from "../world/roads/cadence";
+import { cadenceKits } from "./mainland/cadence";
+import { ashcrownKitFactories } from "./mainland/ashcrown";
+import type { KitSteps } from "./mainland/steps";
+import { mainlandSignagePlan } from "./workers/signagePlan";
+import { streamWorkers } from "./workers/pool";
 import type { KitBuild, SiteContext } from "./mainland/types";
 import { bridgeName } from "./roadBridges";
 
@@ -26,7 +35,12 @@ type P3 = { x: number; y: number; z: number };
 
 export type MainlandKitFactory = {
   id: string;
-  build: (ctx: SiteContext) => KitBuild;
+  /**
+   * The kit. May be sliced: return a generator (mainland/steps.ts) that
+   * yields between bounded pieces of work and returns the KitBuild — the
+   * scene then runs it a few ms per frame instead of in one go.
+   */
+  build: (ctx: SiteContext) => KitBuild | KitSteps<KitBuild>;
   /** Anchor (world XZ) and extent (m) — omitted: the whole mainland (always drawn once near it). */
   at?: { x: number; z: number };
   reach?: number;
@@ -161,12 +175,6 @@ function railPath(s0: number, s1: number, step = 8): P3[] {
   return out;
 }
 
-/**
- * The railway east of here (s < RAIL_FROM) is a 25 m high viaduct across the
- * Port Cadence plain that ends in mid-air (the line has no terminus yet), so
- * the built line starts on the ground at the first tunnel's approach.
- */
-const RAIL_FROM = 1200;
 /** Level-crossing kit's own track, each side of the road (m). */
 const CROSSING_RAIL = 320;
 
@@ -187,13 +195,14 @@ export function mainlandKitFactories(world: World): MainlandKitFactory[] {
     dist: polylineDistance(RIVER_LINE, 8),
     view: 1100,
     build: (ctx) =>
-      buildRiver(ctx, {
+      riverSteps(ctx, {
         path: RIVER_LINE.map(([x, z]) => ({ x, z })),
         width: (s) => channelHalf(Math.min(1, s / RIVER_LENGTH)) * 1.8,
         level: (s) => riverWaterAt(Math.min(RIVER_LENGTH, s)),
         speed: 0.8,
         viewRadius: 1100,
         step: 3,
+        clear: featureRiverClear(),
       }),
   });
 
@@ -289,14 +298,14 @@ export function mainlandKitFactories(world: World): MainlandKitFactory[] {
       at: centre,
       reach: 220,
       view: 2600,
-      build: (ctx) => buildMarketTown(ctx, { center: centre, size: { w: 44, d: 60 }, yaw, roads: [valley, farm, climb.slice(0, 120)], roadWidth: 8, radius: 175 }),
+      build: (ctx) => marketTownSteps(ctx, { center: centre, size: { w: 44, d: 60 }, yaw, roads: [valley, farm, climb.slice(0, 120)], roadWidth: 8, radius: 175 }),
     });
     add({
       id: "castle",
       at: S.castle.top,
       reach: 420,
       view: 3200,
-      build: (ctx) => buildCastleClimb(ctx, { climb, summitLoop: loop, roadWidth: 7, gateAt: 300, housesFrom: 200, housesTo: 360 }),
+      build: (ctx) => castleClimbSteps(ctx, { climb, summitLoop: loop, roadWidth: 7, gateAt: 300, housesFrom: 200, housesTo: 360 }),
     });
   }
 
@@ -345,26 +354,23 @@ export function mainlandKitFactories(world: World): MainlandKitFactory[] {
     const R = getRailway();
     const vd = S.viaduct;
     const tunnels = R.tunnels;
-    // The steam train comes out of the nearest tunnel east of the viaduct and runs on to the line's west end.
-    const east = tunnels.filter(([, b]) => b < vd.span[0]).pop();
-    const before = east ? railPath(east[1] - TUNNEL_PORTAL_IN, vd.span[0], 8) : undefined;
-    const after = railPath(vd.span[1], R.length - 20, 8);
+    // The steam shuttle works the whole line on its own timetable (render/mainland/gaps).
     const deck = railPath(vd.span[0], vd.span[1], 6);
-    const totalRun = (before ? vd.span[0] - east![1] : 0) + (vd.span[1] - vd.span[0]) + (R.length - vd.span[1]);
     const vc = centroid(deck);
     add({
       id: "railway-viaduct",
       at: vc,
       reach: extent(deck, vc) + 200,
       view: 3200,
-      build: (ctx) => buildRailwayViaduct(ctx, { path: deck, train: { speed: 12, period: Math.round(totalRun / 12 + 90), extend: { before, after } } }),
+      build: (ctx) => buildRailwayViaduct(ctx, { path: deck, train: false }),
     });
+    // Termini, the shuttle, the city-side viaduct.
+    for (const k of gapsRailwayKits(world, S)) add(k);
     for (const [a, b] of tunnels) {
       for (const [s, dir] of [
         [a + TUNNEL_PORTAL_IN, -1],
         [b - TUNNEL_PORTAL_IN, 1],
       ] as const) {
-        if (s < RAIL_FROM) continue;
         const p = railAt(s);
         add({
           id: `tunnel-portal:${Math.round(s)}`,
@@ -377,10 +383,10 @@ export function mainlandKitFactories(world: World): MainlandKitFactory[] {
     }
     // Ground track in ~700 m pieces (each culled on its own), skipping tunnels, the viaduct and the crossing's own track.
     const lc = S.levelCrossing.rail.s;
-    const skip: [number, number][] = [...tunnels.map(([a, b]) => [a + TUNNEL_PORTAL_IN, b - TUNNEL_PORTAL_IN] as [number, number]), [vd.span[0] + 2, vd.span[1] - 2], [lc - CROSSING_RAIL + 2, lc + CROSSING_RAIL - 2]];
+    const skip: [number, number][] = [...tunnels.map(([a, b]) => [a + TUNNEL_PORTAL_IN, b - TUNNEL_PORTAL_IN] as [number, number]), ...R.viaducts.map(([a, b]) => [a + 2, b - 2] as [number, number]), [lc - CROSSING_RAIL + 2, lc + CROSSING_RAIL - 2]];
     skip.sort((p, q) => p[0] - q[0]);
     const open: [number, number][] = [];
-    let s = RAIL_FROM;
+    let s = 0;
     for (const [a, b] of skip) {
       if (b <= s) continue;
       if (a > s) open.push([s, a]);
@@ -493,7 +499,8 @@ export function mainlandKitFactories(world: World): MainlandKitFactory[] {
       at: af.centre,
       reach: af.length / 2,
       view: 2800,
-      build: (ctx) => buildAirfield(ctx, { strip: { start: af.ends[0], end: af.ends[1] }, roadSide: 1, roadOffset: 60, stripWidth: af.width }),
+      // Airfield Lane runs along the east side (world/roads/gaps.ts); the gate faces it.
+      build: (ctx) => buildAirfield(ctx, { strip: { start: af.ends[0], end: af.ends[1] }, roadSide: 1, roadOffset: AIRFIELD_ROAD_OFFSET, roadWidth: 7, stripWidth: af.width }),
     });
 
     const lc = S.levelCrossing;
@@ -509,6 +516,7 @@ export function mainlandKitFactories(world: World): MainlandKitFactory[] {
           railHeading: lc.rail.heading,
           roadWidth: edgeOf(world, lc.road.edge).style.half * 2,
           railLength: CROSSING_RAIL,
+          schedule: crossingSchedule(lc.rail.s),
         }),
     });
 
@@ -519,20 +527,45 @@ export function mainlandKitFactories(world: World): MainlandKitFactory[] {
       at: st.centre,
       reach: 130,
       view: 3400,
-      build: (ctx) => buildStadium(ctx, { centre: st.centre, heading: st.heading, entranceFrom: { x: crit.x, z: crit.z }, crowd: 0.22, name: "Port Cadence" }),
+      build: (ctx) => buildStadium(ctx, { centre: st.centre, heading: st.heading, entranceFrom: { x: crit.x, z: crit.z }, tunnels: velodrome().tunnels.map((t) => ({ x: t.x, z: t.z })), crowd: 0.22, name: "Port Cadence" }),
     });
   }
+
+  // --- Field dressing on the real fields + the lavender distillery (render/mainland/gaps) ---
+  for (const k of gapsFieldKits(world)) add(k);
 
   // --- Signage (mainland + the crossings from the island) ----------------------------
   add({
     id: "signage",
-    build: (ctx) => {
-      return buildSignage(ctx, mainlandSignagePlan(world, S));
+    // The plan (the whole network's signs) is worked out in a stream worker; the signs are built in slices.
+    build: function* (ctx) {
+      let plan: SignagePlan | null = null;
+      const pool = streamWorkers();
+      if (pool) {
+        let done = false;
+        pool.run<SignagePlan>({ kind: "signage-plan" }, () => 0).promise.then(
+          (p) => ((plan = p), (done = true)),
+          () => (done = true)
+        );
+        while (!done) yield;
+      }
+      plan ??= mainlandSignagePlan(world, S);
+      yield;
+      return yield* signageSteps(ctx, plan);
     },
   });
 
   // --- The causeway's dressing (riprap, parapet, lamps, arch, Gull Rock) ------------
   add(causewayKit(world));
+
+  // --- Gorge, dam + reservoir, Via Recta, white cliffs + fishing cove, saltings, strand (render/mainland/features) ---
+  for (const k of featureKitFactories(world)) add(k);
+
+  // --- Port Cadence: city fabric, crit dressing, waterfront, docks, drawbridge, hill (render/mainland/cadence) ---
+  for (const k of cadenceKits(world)) add(k);
+
+  // --- Mount Ashcrown: road dressing, hairpins, boards, summit (render/mainland/ashcrown) ---
+  for (const k of ashcrownKitFactories(world)) add(k);
 
   return kits;
 }
@@ -565,75 +598,4 @@ export function mainlandRouteFurniture(world: World, routeId: string, ctx: SiteC
 // Signage
 // ---------------------------------------------------------------------------
 
-/** The mainland's (+ causeway / lagoon crossing's) road signs. */
-export function mainlandSignagePlan(world: World, sites: MainlandSites = getMainlandSites(world)) {
-  return planSignage(mainlandSignGraph(world, sites), signPlaces(sites), { maxKm: 40 });
-}
-
-const SIGN_EDGES = new Set<string>([MR.causeway, MR.lagoonApproach, MR.lagoonBridge, MR.lagoonNorth]);
-
-function mainlandSignGraph(world: World, s: MainlandSites) {
-  const keep = (e: RoadEdge) => e.region === "mainland" || SIGN_EDGES.has(e.id);
-  const net = { ...world.roads, edges: world.roads.edges.filter(keep), tees: world.roads.tees.filter((t) => keep(t.parent) && keep(t.branch)) } as RoadNetwork;
-  const kindsPresent = [...new Set(net.edges.map((e) => e.kind))];
-  const roadClass: Record<string, "major" | "minor" | "track"> = {};
-  for (const e of net.edges) {
-    if (e.kind === "strade" || e.kind === "towpath") roadClass[e.id] = "track";
-    else if (e.kind === "cobble" || e.kind === "lane" || e.kind === "bridge-wood") roadClass[e.id] = "minor";
-  }
-  const ref = (r: string, origin?: string) => ({ ref: r, origin });
-  const graph = signGraphFromRoadNetwork(net, {
-    kinds: kindsPresent,
-    roadClass,
-    roads: {
-      [MR.cadenceRoad]: ref("D1", "Port Cadence"),
-      [MR.ashcrownFoot]: ref("D1", "Port Cadence"),
-      [MR.hollowpineRoad]: ref("D1", "Port Cadence"),
-      [MR.strand]: ref("D1"),
-      [MR.causeway]: ref("D1"),
-      [MR.lagoonRoad]: ref("D2"),
-      [MR.southCoast]: ref("D2"),
-      [MR.cadenceCoast]: ref("D2"),
-      [MR.valley]: ref("D3"),
-      [MR.plateau]: ref("D4"),
-      [MR.dune]: ref("D5"),
-      [MR.farmRoad]: ref("C1"),
-      [MR.wineryLane]: ref("C2"),
-    },
-    features: { [s.levelCrossing.road.edge]: [{ kind: "level-crossing", s: s.levelCrossing.road.s }] },
-  });
-  // Surface warnings: cobbles / gravel at each end of those edges.
-  const surfaceOf: Record<string, string | undefined> = {};
-  for (const e of net.edges) surfaceOf[e.id] = e.kind === "cobble" ? "cobbles" : e.kind === "strade" || e.kind === "towpath" ? "gravel" : undefined;
-  for (const e of graph.edges) e.surface = surfaceOf[e.id.split("#")[0]];
-  // Crossroads are two tees at the same spot of the through road (town square,
-  // D): merge their nodes and drop the zero-length piece between them.
-  const canon = new Map<string, string>();
-  for (const n of graph.nodes) {
-    const twin = graph.nodes.find((m) => m !== n && canon.get(m.id) === m.id && Math.hypot(m.x - n.x, m.z - n.z) < 4);
-    canon.set(n.id, twin ? twin.id : n.id);
-  }
-  graph.nodes = graph.nodes.filter((n) => canon.get(n.id) === n.id);
-  graph.edges = graph.edges
-    .map((e) => ({ ...e, from: canon.get(e.from) ?? e.from, to: canon.get(e.to) ?? e.to }))
-    .filter((e) => {
-      let len = 0;
-      for (let i = 1; i < e.xs.length; i += 1) len += Math.hypot(e.xs[i] - e.xs[i - 1], e.zs[i] - e.zs[i - 1]);
-      return len > 2;
-    });
-  return graph;
-}
-
-function signPlaces(s: MainlandSites): SignPlace[] {
-  return [
-    { name: "Cadence Market", kind: "town", x: TOWN[0], z: TOWN[1], radius: 230 },
-    { name: "Castle", kind: "landmark", x: s.castle.top.x, z: s.castle.top.z, radius: 80 },
-    ...s.villages.map((v): SignPlace => ({ name: v.name, kind: "village", x: v.centre.x, z: v.centre.z, radius: 120 })),
-    { name: "Port Cadence", kind: "city", x: CITY[0], z: CITY[1], radius: 900 },
-    { name: "Winery", kind: "landmark", x: s.vineyards.winery.x, z: s.vineyards.winery.z, radius: 60 },
-    { name: "Hot Springs", kind: "landmark", x: s.hotSprings.centre.x, z: s.hotSprings.centre.z, radius: 100 },
-    { name: "Stadium", kind: "landmark", x: s.stadium.centre.x, z: s.stadium.centre.z, radius: 130 },
-    { name: "Cycloop Island", kind: "island", x: 0, z: 0, radius: 1500 },
-    { name: "Saltwind Strand", kind: "landmark", x: STRAND.x, z: (STRAND.z0 + STRAND.z1) / 2, radius: 200 },
-  ];
-}
+export { mainlandSignagePlan };

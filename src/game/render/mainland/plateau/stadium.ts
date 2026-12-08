@@ -42,6 +42,13 @@ export type StadiumSpec = {
   trackPath?: PathXZ;
   /** Where the city road arrives (the tunnel opens on the side facing it). Default: behind the back straight. */
   entranceFrom?: Vec2;
+  /**
+   * Explicit tunnels through the stands: track points (world XZ, nearest
+   * centreline sample) where each tunnel meets the outer edge. Overrides
+   * `entranceFrom`; the first is `entrance`. (Port Cadence: in + out tunnels
+   * on the back straight for the rideable velodrome loop.)
+   */
+  tunnels?: Vec2[];
   /** Seat occupancy 0..1. Default 0.34. */
   crowd?: number;
   /** Banner text. Default "PORT CADENCE". */
@@ -244,12 +251,33 @@ export function buildStadium(ctx: SiteContext, spec: StadiumSpec): StadiumBuild 
       }
     }
   }
+  const tunnelIdxs = spec.tunnels?.length
+    ? spec.tunnels.map((t) => {
+        let bi = 0;
+        let bd = Infinity;
+        raw.forEach((p, i) => {
+          const d = (p.x - t.x) ** 2 + (p.z - t.z) ** 2;
+          if (d < bd) {
+            bd = d;
+            bi = i;
+          }
+        });
+        return bi;
+      })
+    : [tunnelIdx];
+  tunnelIdx = tunnelIdxs[0];
   const TUN_W = 7;
   const TUN_H = 3.6;
-  /** Does the stand segment i → j at outward offset o cut into the tunnel (metric test, so turns work too)? */
-  const inTunnel = (i: number, j: number, o: number) => {
-    const b = raw[tunnelIdx];
-    const tw = outward[tunnelIdx];
+  /** Tunnel (track index) the stand segment i → j at outward offset o cuts into, or -1. */
+  const tunnelAt = (i: number, j: number, o: number) => {
+    for (const t of tunnelIdxs) if (inOneTunnel(t, i, j, o)) return t;
+    return -1;
+  };
+  const inTunnel = (i: number, j: number, o: number) => tunnelAt(i, j, o) >= 0;
+  /** Does the stand segment i → j at outward offset o cut into tunnel `ti` (metric test, so turns work too)? */
+  const inOneTunnel = (ti: number, i: number, j: number, o: number) => {
+    const b = raw[ti];
+    const tw = outward[ti];
     const lat = (k: number) => {
       const x = raw[k].x + outward[k].x * o - b.x;
       const z = raw[k].z + outward[k].z * o - b.z;
@@ -462,7 +490,9 @@ export function buildStadium(ctx: SiteContext, spec: StadiumSpec): StadiumBuild 
     const gj = Math.min(y0, heightAt(A(j, backO, 0).x, A(j, backO, 0).z)) - 0.5;
     const backHex = Math.floor(i / 8) % 2 ? "#d9d3c4" : "#e6e0d1";
     if (inTunnel(i, j, backO)) {
-      pushQ(A(i, backO, gi + TUN_H + top(i) - y0), A(j, backO, gj + TUN_H + top(j) - y0), A(j, backO, ytb + 1.1), A(i, backO, yt + 1.1), backHex);
+      // Lintel over the tunnel mouth (portal height from that tunnel's own floor).
+      const tt = tunnelAt(i, j, backO);
+      pushQ(A(i, backO, gi + TUN_H + top(tt) - y0), A(j, backO, gj + TUN_H + top(tt) - y0), A(j, backO, ytb + 1.1), A(i, backO, yt + 1.1), backHex);
     } else pushQ(A(j, backO, gj), A(i, backO, gi), A(i, backO, yt + 1.1), A(j, backO, ytb + 1.1), backHex);
   }
   {
@@ -476,8 +506,10 @@ export function buildStadium(ctx: SiteContext, spec: StadiumSpec): StadiumBuild 
   }
 
   // --- Tunnel: floor ramp from outside ground to the track's outer edge, walls, portal.
-  const tPath: Vec3[] = [];
-  {
+  const tPaths: Vec3[][] = [];
+  for (const tunnelIdx of tunnelIdxs) {
+    const tPath: Vec3[] = [];
+    tPaths.push(tPath);
     const w = outward[tunnelIdx];
     const t = tang[tunnelIdx];
     const p = raw[tunnelIdx];
@@ -512,6 +544,7 @@ export function buildStadium(ctx: SiteContext, spec: StadiumSpec): StadiumBuild 
     sink.vc(mergeParts([pbox(TUN_W + 5.4, 0.8, 0.5, "#26406e", 0, TUN_H + top(tunnelIdx) - y0 + 0.1, 0), ...[-1, 1].map((s) => pbox(2.7, TUN_H + top(tunnelIdx) - y0 + 0.1, 0.5, "#26406e", s * (TUN_W / 2 + 1.35), 0, 0)), at(textGeometry("VELODROME", 0.5, "#f6c945", 0.5), 0, TUN_H + top(tunnelIdx) - y0 + 0.25, 0.26)]), pm);
     sink.night(nightPool(pp.x + w.x * 5, py, pp.z + w.z * 5, 7, "#7a5a2c", 0.1, heightAt));
   }
+  const tPath = tPaths[0];
   const entrance = { outside: tPath[0], inside: tPath[tPath.length - 1], path: tPath, trackIndex: tunnelIdx };
 
   // --- Main stand roof + press box over the home straight.

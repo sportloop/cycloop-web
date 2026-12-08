@@ -381,7 +381,8 @@ export function createRoadNetwork(world: World, anisotropy: number, terrainSegme
     strade: stradeRoadMaterial({ roadWidth: 6.4, anisotropy }),
     towpath: towpathMaterial(),
   };
-  const meshesOf = (key: string, set: Set4) => {
+  /** A tile's meshes, one surface (asphalt, setts, gravel, paint, …) per step. */
+  function* meshSteps(key: string, set: Set4): Generator<void, THREE.Mesh[], void> {
     const parts: [Builder, THREE.Material, string, boolean][] = [
       [set.asphalt, asphaltMat, "road-asphalt", true],
       [set.kit.cobble, kitMats.cobble, "road-cobbles", true],
@@ -394,6 +395,7 @@ export function createRoadNetwork(world: World, anisotropy: number, terrainSegme
     const meshes: THREE.Mesh[] = [];
     for (const [b, mat, name, uv] of parts) {
       if (b.empty) continue;
+      if (meshes.length) yield;
       b.replay();
       const mesh = new THREE.Mesh(b.geometry(uv), mat);
       b.release();
@@ -403,6 +405,13 @@ export function createRoadNetwork(world: World, anisotropy: number, terrainSegme
       meshes.push(mesh);
     }
     return meshes;
+  }
+  const meshesOf = (key: string, set: Set4) => {
+    const g = meshSteps(key, set);
+    for (;;) {
+      const r = g.next();
+      if (r.done) return r.value;
+    }
   };
   const tiles: RoadTile[] = [];
   for (const [key, set] of sets) {
@@ -415,7 +424,7 @@ export function createRoadNetwork(world: World, anisotropy: number, terrainSegme
     const bounds = { minX: set.x * ROAD_CHUNK, maxX: (set.x + 1) * ROAD_CHUNK, minZ: set.z * ROAD_CHUNK, maxZ: (set.z + 1) * ROAD_CHUNK };
     chunk.userData.roadChunk = bounds;
     group.add(chunk);
-    const tile: RoadTile = { key, chunk, bounds, built: false, build: () => meshesOf(key, set) };
+    const tile: RoadTile = { key, chunk, bounds, built: false, build: () => meshesOf(key, set), steps: () => meshSteps(key, set), job: null };
     tiles.push(tile);
     if (!queue) {
       chunk.add(...tile.build());
@@ -441,6 +450,9 @@ type RoadTile = {
   bounds: { minX: number; maxX: number; minZ: number; maxZ: number };
   built: boolean;
   build: () => THREE.Mesh[];
+  /** The same build, a surface per step (streamed through the work queue). */
+  steps: () => Generator<void, THREE.Mesh[], void>;
+  job: Generator<void, THREE.Mesh[], void> | null;
 };
 
 /** Tiles are built this far out (m, from the tile's edge)… */
@@ -472,21 +484,39 @@ function createRoadStream(tiles: RoadTile[], queue: WorkQueue) {
         // The road under / right around the camera is never left to the queue.
         if (!t.built && d < ROAD_SYNC_RANGE) {
           queue.remove(jobId(t));
-          t.chunk.add(...t.build());
+          if (t.job) {
+            let r = t.job.next();
+            while (!r.done) r = t.job.next();
+            t.chunk.add(...r.value);
+            t.job = null;
+          } else t.chunk.add(...t.build());
           t.built = true;
           continue;
         }
         if (!t.built && d < ROAD_BUILD_RANGE && !queue.has(jobId(t))) {
           queue.add({
             id: jobId(t),
-            priority: () => (t.built ? Infinity : dist(t) < ROAD_BUILD_RANGE ? dist(t) : Infinity),
+            // Route-aware: the road ahead of the rider first.
+            priority: () => (t.built ? Infinity : dist(t) < ROAD_BUILD_RANGE ? queue.focus.boxCost(t.bounds.minX, t.bounds.minZ, t.bounds.maxX, t.bounds.maxZ) : Infinity),
             run: () => {
               if (t.built) return false;
-              t.chunk.add(...t.build());
-              t.built = true;
-              return false;
+              t.job ??= t.steps();
+              // A surface per step while this frame's budget lasts.
+              for (;;) {
+                const r = t.job.next();
+                if (r.done) {
+                  t.chunk.add(...r.value);
+                  t.built = true;
+                  t.job = null;
+                  return false;
+                }
+                if (queue.timeLeft() <= 0) return true;
+              }
             },
           });
+        } else if (!t.built && t.job && d > ROAD_RELEASE_RANGE) {
+          t.job = null;
+          queue.remove(jobId(t));
         } else if (t.built && d > ROAD_RELEASE_RANGE) {
           for (const m of t.chunk.children as THREE.Mesh[]) m.geometry.dispose();
           t.chunk.clear();

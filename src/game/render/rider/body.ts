@@ -2,6 +2,7 @@ import * as THREE from "three";
 import type { HairStyle } from "../../core/types";
 import { addShaderPatch, toonVertexColors } from "../toon";
 import { KIT_PATTERNS, type RiderLook } from "./look";
+import { clusterIndex, indexAttribute } from "./lod";
 
 /**
  * The cyclist body: one skinned mesh per rider (a single draw call), rigidly
@@ -457,7 +458,20 @@ function bottle(b: Builder) {
 
 // --- Templates & painting -----------------------------------------------------
 
-type Template = { position: THREE.BufferAttribute; normal: THREE.BufferAttribute; region: Uint8Array; skinIndex: THREE.BufferAttribute; skinWeight: THREE.BufferAttribute; count: number };
+type Template = {
+  position: THREE.BufferAttribute;
+  normal: THREE.BufferAttribute;
+  region: Uint8Array;
+  skinIndex: THREE.BufferAttribute;
+  skinWeight: THREE.BufferAttribute;
+  count: number;
+  /** Shared index: [identity (the body is authored unindexed) | far LOD]; see `lowRange`. */
+  index: THREE.BufferAttribute;
+  lowCount: number;
+};
+
+/** Grid cell (m) for the body's far LOD (vertex clustering per bone × colour region). */
+const BODY_LOW_CELL = 0.04;
 const templates = new Map<HairStyle, Template>();
 
 function template(style: HairStyle): Template {
@@ -478,13 +492,20 @@ function template(style: HairStyle): Template {
     skinIndex[i * 4] = b.bone[i];
     skinWeight[i * 4] = 1;
   }
+  const position = new THREE.Float32BufferAttribute(b.pos, 3);
+  const region = Uint8Array.from(b.region);
+  const groups = new Int32Array(count);
+  for (let i = 0; i < count; i += 1) groups[i] = b.bone[i] * 64 + region[i];
+  const low = clusterIndex(position, groups, BODY_LOW_CELL);
   t = {
-    position: new THREE.Float32BufferAttribute(b.pos, 3),
+    position,
     normal: new THREE.Float32BufferAttribute(b.nrm, 3),
-    region: Uint8Array.from(b.region),
+    region,
     skinIndex: new THREE.Uint16BufferAttribute(skinIndex, 4),
     skinWeight: new THREE.Float32BufferAttribute(skinWeight, 4),
     count,
+    index: indexAttribute(Array.from({ length: count }, (_, i) => i).concat(low), count),
+    lowCount: low.length,
   };
   templates.set(style, t);
   return t;
@@ -547,6 +568,10 @@ export function riderGeometry(look: RiderLook): THREE.BufferGeometry {
   g.setAttribute("skinWeight", t.skinWeight);
   g.setAttribute("color", new THREE.Float32BufferAttribute(colors, 3));
   g.setAttribute("kit", new THREE.Float32BufferAttribute(kit, 4));
+  g.setIndex(t.index);
+  // Index ranges for distance LOD (see RiderView): full detail / far.
+  g.userData.lod = { full: { start: 0, count: t.count }, low: { start: t.count, count: t.lowCount } };
+  g.setDrawRange(0, t.count);
   return g;
 }
 
@@ -641,6 +666,11 @@ export function riderMaterial(): THREE.MeshToonMaterial {
         .replace(
           "#include <color_fragment>",
           "#include <color_fragment>\nif (vKit.w > 0.5) diffuseColor.rgb = kitColor(diffuseColor.rgb, vKit.rgb, vKit.w, vKitPos, normalize(vKitNrm));"
+        )
+        // Compacted bike parts (kit.w ≈ 0.25) carry their material's emissive in kit.rgb.
+        .replace(
+          "#include <emissivemap_fragment>",
+          "#include <emissivemap_fragment>\nif (vKit.w > 0.1 && vKit.w < 0.5) totalEmissiveRadiance += vKit.rgb;"
         );
     },
   });
@@ -648,8 +678,14 @@ export function riderMaterial(): THREE.MeshToonMaterial {
   return m;
 }
 
-/** Build a rider's skinned body mesh with its 16 bones (added as children of `parent`). */
-export function createBody(look: RiderLook, parent: THREE.Object3D) {
+/**
+ * Build a rider's skinned body mesh with its 16 bones (added as children of
+ * `parent`). With `bike` (a compacted bike, see `bikes/compact.ts`) the
+ * skeleton gets one extra bone per bike part — parented to that part's root so
+ * the wheels / cranks / rig transforms drive it — and a second SkinnedMesh
+ * sharing the skeleton and material draws the whole lit bike in one call.
+ */
+export function createBody(look: RiderLook, parent: THREE.Object3D, bike?: { hosts: THREE.Object3D[]; geometry: THREE.BufferGeometry }) {
   const bones: THREE.Bone[] = [];
   for (let i = 0; i < BONE_COUNT; i += 1) {
     const bone = new THREE.Bone();
@@ -657,17 +693,37 @@ export function createBody(look: RiderLook, parent: THREE.Object3D) {
     bones.push(bone);
     parent.add(bone);
   }
+  const all = [...bones];
+  if (bike) {
+    for (const host of bike.hosts) {
+      const bone = new THREE.Bone();
+      host.add(bone);
+      all.push(bone);
+    }
+  }
+  const skeleton = new THREE.Skeleton(
+    all,
+    all.map(() => new THREE.Matrix4())
+  );
   const mesh = new THREE.SkinnedMesh(riderGeometry(look), riderMaterial());
   mesh.castShadow = true;
-  mesh.bind(
-    new THREE.Skeleton(
-      bones,
-      bones.map(() => new THREE.Matrix4())
-    ),
-    new THREE.Matrix4()
-  );
+  mesh.bind(skeleton, new THREE.Matrix4());
   // Skinned bounds can't be derived from the bind pose (all bones at origin).
   mesh.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 0.9, 0.1), 1.3);
   parent.add(mesh);
-  return { mesh, bones };
+  let bikeMesh: THREE.SkinnedMesh | null = null;
+  if (bike) {
+    // Bike skin indices are 0..4 (part order); shift them past the body bones.
+    const si = bike.geometry.getAttribute("skinIndex") as THREE.BufferAttribute;
+    const arr = si.array as Uint8Array;
+    for (let i = 0; i < arr.length; i += 4) arr[i] += BONE_COUNT;
+    si.needsUpdate = true;
+    bikeMesh = new THREE.SkinnedMesh(bike.geometry, riderMaterial());
+    bikeMesh.name = "rider-bike";
+    bikeMesh.castShadow = true;
+    bikeMesh.bind(skeleton, new THREE.Matrix4());
+    bikeMesh.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 0.6, 0), 1.3);
+    parent.add(bikeMesh);
+  }
+  return { mesh, bones, bikeMesh };
 }

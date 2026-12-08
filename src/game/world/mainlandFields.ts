@@ -306,3 +306,16 @@ export function mainlandCover(x: number, z: number, h: number, slope: number, Z:
   out.kind = border.kind;
   return out;
 }
+
+/**
+ * A farmed field cell (whole-cell accept, as the terrain paints it): Voronoi
+ * site, district kind, crop and row angle (shader convention: rows run
+ * perpendicular to (cos angle, sin angle)) — or null when (ix, iz) isn't a field.
+ */
+export function fieldCell(ix: number, iz: number): { x: number; z: number; kind: 0 | 1 | 2; use: FieldUse; angle: number } | null {
+  const info = cellInfo(ix, iz);
+  if (!info.ok) return null;
+  const [x, z] = cellSite(ix, iz);
+  const h = fieldHash(ix + 71, iz - 37);
+  return { x, z, kind: info.kind, use: FIELD_SETS[info.kind][Math.min(7, Math.floor(h[0] * 8))], angle: h[1] * Math.PI };
+}

@@ -1,6 +1,7 @@
 import * as THREE from "three";
 import type { BoardTone, ChevronBoard, DirectionSign, KmStone, PlaceBoard, SignagePlan, SignItem, WarningSign } from "../../../world/signage";
 import { signageStrings } from "../../../world/signage";
+import { runSteps, type KitSteps } from "../steps";
 import type { KitBuild, SiteContext } from "../types";
 import { SignAtlas, type IconId } from "./atlas";
 import { Mesher, signMaterials } from "./mesher";
@@ -298,6 +299,11 @@ function chevron(c: Ctx, base: THREE.Matrix4, it: ChevronBoard) {
 const yAxis = new THREE.Vector3(0, 1, 0);
 
 export function buildSignage(ctx: SiteContext, plan: SignagePlan, opts: SignageBuildOptions = {}): KitBuild {
+  return runSteps(signageSteps(ctx, plan, opts));
+}
+
+/** `buildSignage`, sliced (see mainland/steps.ts): a batch of signs per step. */
+export function* signageSteps(ctx: SiteContext, plan: SignagePlan, opts: SignageBuildOptions = {}): KitSteps<KitBuild> {
   const cull = opts.cullDistance ?? 650;
   const printCull = opts.printDistance ?? 260;
   const icons: IconId[] = ["arrow", "slope", "bend", "cow", "train", "cobbles", "gravel", "chevrons"];
@@ -309,7 +315,10 @@ export function buildSignage(ctx: SiteContext, plan: SignagePlan, opts: SignageB
   const one = new THREE.Vector3(1, 1, 1);
   const pos = new THREE.Vector3();
   const box3 = new THREE.Box3();
+  yield;
+  let n = 0;
   for (const it of plan.items) {
+    if (++n % 16 === 0) yield;
     const ground = ctx.heightAt(it.x, it.z);
     pos.set(it.x, ground, it.z);
     box3.expandByPoint(pos);
@@ -319,6 +328,7 @@ export function buildSignage(ctx: SiteContext, plan: SignagePlan, opts: SignageB
   }
   const camera = new THREE.Vector3(0, 1e6, 0);
   const mats = signMaterials(atlas.texture, camera, cull, printCull);
+  yield;
   const geos = mesher.build();
   const group = new THREE.Group();
   group.name = "signage";

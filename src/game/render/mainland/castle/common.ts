@@ -1,5 +1,7 @@
 import * as THREE from "three";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
+import { addFloraKeepOut } from "../../flora";
+import { runSteps, type KitSteps } from "../steps";
 import { bakedGlowMaterial, bakedMaterial, clothMaterial } from "../../props/kit";
 import type { PathXZ, SiteContext } from "../types";
 
@@ -316,6 +318,11 @@ export class KitBaker {
 
   /** Emit meshes. Returns the root plus LOD info for `update`. */
   build(name: string) {
+    return runSteps(this.buildSteps(name));
+  }
+
+  /** `build`, one merged bucket per step (see mainland/steps.ts). */
+  *buildSteps(name: string): KitSteps<{ root: THREE.Group; details: THREE.Mesh[]; near: Map<string, THREE.Mesh>; far: Map<string, THREE.Mesh>; triangles: number }> {
     const root = new THREE.Group();
     root.name = name;
     const details: THREE.Mesh[] = [];
@@ -324,7 +331,7 @@ export class KitBaker {
     let triangles = 0;
     for (const b of this.buckets.values()) {
       if (!b.geos.length) continue;
-      const merged = mergeGeometries(b.geos, false);
+      const merged = yield* mergeSteps(b.geos);
       if (!merged) continue;
       merged.computeBoundingSphere();
       merged.computeBoundingBox();
@@ -340,6 +347,7 @@ export class KitBaker {
       if (b.layer === "far") far.set(`${b.cx},${b.cz}`, m);
       root.add(m);
       triangles += merged.attributes.position.count / 3;
+      yield;
     }
     this.buckets.clear();
     return { root, details, near, far, triangles };
@@ -473,4 +481,63 @@ export function lotLevel(
   }
   if (y - lo > maxPlinth) return null;
   return { y, lo, frontStep: Math.max(0, frontStep) };
+}
+
+/**
+ * Keep flora out of a kit's footprints a few discs per step: every disc scans
+ * the live flora instances, so a town's hundreds of discs are spread over
+ * frames instead of stalling one.
+ */
+export function* keepOutSteps(discs: { x: number; z: number; r: number }[], per = 3): KitSteps<void> {
+  for (let i = 0; i < discs.length; i += per) {
+    addFloraKeepOut(discs.slice(i, i + per));
+    if (i + per < discs.length) yield;
+  }
+}
+
+/** Floats copied per step by `mergeSteps`. */
+const MERGE_STEP = 240_000;
+
+/**
+ * `mergeGeometries(geos, false)` for the baker's non-indexed, same-layout
+ * geometries, copied a slice at a time (same result, bit for bit). Falls back
+ * to `mergeGeometries` for anything else (indexed, morphs, mixed layouts).
+ */
+export function* mergeSteps(geos: Geo[]): KitSteps<Geo | null> {
+  const first = geos[0];
+  const names = Object.keys(first.attributes);
+  const plain = geos.every(
+    (g) =>
+      !g.index &&
+      Object.keys(g.morphAttributes).length === 0 &&
+      Object.keys(g.attributes).length === names.length &&
+      names.every((n) => {
+        const a = g.attributes[n] as THREE.BufferAttribute;
+        const f = first.attributes[n] as THREE.BufferAttribute;
+        return !!a && !(a as unknown as THREE.InterleavedBufferAttribute).isInterleavedBufferAttribute && a.itemSize === f.itemSize && a.normalized === f.normalized && a.array.constructor === f.array.constructor;
+      })
+  );
+  if (!plain) return mergeGeometries(geos, false);
+  const out = new THREE.BufferGeometry();
+  let copied = 0;
+  for (const n of names) {
+    const f = first.attributes[n] as THREE.BufferAttribute;
+    let len = 0;
+    for (const g of geos) len += (g.attributes[n] as THREE.BufferAttribute).array.length;
+    const Arr = f.array.constructor as new (n: number) => THREE.TypedArray;
+    const arr = new Arr(len);
+    let o = 0;
+    for (const g of geos) {
+      const src = (g.attributes[n] as THREE.BufferAttribute).array;
+      arr.set(src, o);
+      o += src.length;
+      copied += src.length;
+      if (copied > MERGE_STEP) {
+        copied = 0;
+        yield;
+      }
+    }
+    out.setAttribute(n, new THREE.BufferAttribute(arr, f.itemSize, f.normalized));
+  }
+  return out;
 }
