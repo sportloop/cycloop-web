@@ -8,8 +8,8 @@ import { isOnTrafficCorridor } from "../../world/traffic";
 import { toonVertexColors } from "../toon";
 import { ROW_SEGMENT } from "../props/vegetation";
 import { createSurfaceSampler } from "../props/surface";
-import { SPECIES_IDS, buildSpecies, type Species, type SpeciesId } from "./species";
-import { addFloraPatch, floraCamUniform, floraOutlines, windDepthMaterial, type FloraLod } from "./wind";
+import { SPECIES_IDS, getSpecies, type Species, type SpeciesId } from "./species";
+import { addFloraPatch, floraCamUniform, floraLodKey, floraOutlines, windDepthMaterial, type FloraLod } from "./wind";
 
 // ---------------------------------------------------------------------------
 // Instanced, spatially chunked placement with distance LOD
@@ -20,6 +20,8 @@ export type Placement = {
   y: number;
   z: number;
   s: number;
+  /** Vertical stretch on top of `s` (tall & narrow vs squat & wide); default 1. */
+  sy?: number;
   /** Yaw (radians). */
   r: number;
   /** Brightness multiplier. */
@@ -31,20 +33,19 @@ export type Placement = {
   lz?: number;
 };
 
+/**
+ * One spatial chunk of one LOD level. The level is shown while any part of
+ * the chunk lies within [near, far) of the camera (the shader then cuts /
+ * dithers per instance, so the chunk test only needs to be conservative).
+ */
 export type LodChunk = {
-  /** Chunk bounds on the ground plane */
   minX: number;
   maxX: number;
   minZ: number;
   maxZ: number;
-  hi: THREE.Object3D;
-  /** Shown beyond `range`; null = hide entirely */
-  lo: THREE.Object3D | null;
-  range: number;
-  /** Beyond this distance hide everything (optional). */
-  far?: number;
-  /** Impostor chunks: hi-detail range (skip the chunk when it lies entirely inside). */
-  inner?: number;
+  object: THREE.Object3D;
+  near: number;
+  far: number;
 };
 
 let lodRegistry: LodChunk[] = [];
@@ -56,12 +57,12 @@ const materialCache = new Map<string, THREE.MeshToonMaterial>();
  * per-instance LOD cut at `range`. "tree" has ink outlines; "ground" none
  * (tiny / dense cover would turn into noise).
  */
-export function floraMaterial(kind: "tree" | "ground", lod?: FloraLod) {
-  const key = `${kind}|${lod ? `${lod.mode}${lod.range}` : "-"}`;
+export function floraMaterial(kind: "tree" | "ground", lod?: FloraLod, wind = !lod || !("mode" in lod) || lod.mode === "hi") {
+  const key = `${kind}|${lod ? floraLodKey(lod) : "-"}|${wind ? "w" : ""}`;
   let m = materialCache.get(key);
   if (!m) {
     m = toonVertexColors({ thickness: kind === "tree" ? 0.003 : 0 });
-    addFloraPatch(m, { wind: !lod || lod.mode === "hi", lod });
+    addFloraPatch(m, { wind, lod });
     materialCache.set(key, m);
   }
   return m;
@@ -81,17 +82,17 @@ const tmpS = new THREE.Vector3();
 const tmpC = new THREE.Color();
 const UP = new THREE.Vector3(0, 1, 0);
 
-function instanced(geo: THREE.BufferGeometry, material: THREE.Material, list: Placement[], shadow: boolean) {
+export function instanced(geo: THREE.BufferGeometry, material: THREE.Material, list: Placement[], shadow: boolean) {
   const mesh = new THREE.InstancedMesh(geo, material, list.length);
   list.forEach((p, i) => {
     tmpQ.setFromAxisAngle(UP, p.r);
     tmpE.set(p.lx ?? 0, 0, p.lz ?? 0);
     tmpQ2.setFromEuler(tmpE);
     tmpQ.premultiply(tmpQ2);
-    tmpM.compose(tmpP.set(p.x, p.y, p.z), tmpQ, tmpS.setScalar(p.s));
+    tmpM.compose(tmpP.set(p.x, p.y, p.z), tmpQ, tmpS.set(p.s, p.s * (p.sy ?? 1), p.s));
     mesh.setMatrixAt(i, tmpM);
-    const w = (p.hue ?? 0) * 0.07;
-    tmpC.setRGB(p.tint * (1 + w), p.tint, p.tint * (1 - w));
+    const w = (p.hue ?? 0) * 0.1;
+    tmpC.setRGB(p.tint * (1 + w), p.tint * (1 + w * 0.15), p.tint * (1 - w * 1.2));
     mesh.setColorAt(i, tmpC);
   });
   mesh.castShadow = shadow;
@@ -116,61 +117,179 @@ function bucket(placements: Placement[], size: number) {
   return buckets;
 }
 
+// ---------------------------------------------------------------------------
+// Sight-line exclusions (roadside billboards): no tall flora in front of them
+// ---------------------------------------------------------------------------
+
+type Exclusion = { x: number; z: number; r: number; all: boolean };
+const exclusions: Exclusion[] = [];
+/** Every flora InstancedMesh built through `levelMesh` (streamed ones drop out once detached). */
+const builtMeshes = new Set<THREE.InstancedMesh>();
+
+const excluded = (x: number, z: number, tall: boolean) => exclusions.some((e) => (tall || e.all) && (x - e.x) ** 2 + (z - e.z) ** 2 < e.r * e.r);
+
+function addExclusion(x: number, z: number, r: number, all: boolean) {
+  if (exclusions.some((e) => e.all === all && Math.abs(e.x - x) < 0.5 && Math.abs(e.z - z) < 0.5 && e.r >= r)) return;
+  exclusions.push({ x, z, r, all });
+  const zero = new THREE.Matrix4().makeScale(0, 0, 0);
+  for (const mesh of builtMeshes) {
+    if (!mesh.parent) {
+      builtMeshes.delete(mesh);
+      continue;
+    }
+    if (!all && !mesh.userData.floraTall) continue;
+    const a = mesh.instanceMatrix.array;
+    let hit = false;
+    for (let i = 0; i < mesh.count; i += 1) {
+      const px = a[i * 16 + 12];
+      const pz = a[i * 16 + 14];
+      if ((px - x) ** 2 + (pz - z) ** 2 >= r * r) continue;
+      // Keep the instance origin (the LOD cut reads it), drop the shape.
+      zero.setPosition(px, a[i * 16 + 13], pz);
+      mesh.setMatrixAt(i, zero);
+      hit = true;
+    }
+    if (hit) mesh.instanceMatrix.needsUpdate = true;
+  }
+}
+
+/**
+ * Keep trees (anything taller than ~2.5 m) out of a disc — e.g. the sight
+ * line of a roadside billboard. Built instances inside collapse, later
+ * builds skip it.
+ */
+export function addFloraExclusion(x: number, z: number, r: number) {
+  addExclusion(x, z, r, false);
+}
+
+/**
+ * Keep *all* flora (trees, bushes, grass, flowers) out of these discs —
+ * plazas, courtyards, building lots. Kits call this with their footprints.
+ */
+export function addFloraKeepOut(discs: { x: number; z: number; r: number }[]) {
+  for (const d of discs) addExclusion(d.x, d.z, d.r, true);
+}
+
+/** Instanced mesh of one LOD level (honours the exclusions). */
+export function levelMesh(level: FloraLevel, list: Placement[]) {
+  const mesh = instanced(level.geo, level.material, exclusions.length ? list.filter((p) => !excluded(p.x, p.z, level.tall)) : list, level.shadow);
+  mesh.userData.floraTall = level.tall;
+  builtMeshes.add(mesh);
+  return mesh;
+}
+
+export type FloraLevel = {
+  key: "hi" | "mid" | "lo";
+  /** Tall enough to block a billboard (see `addFloraExclusion`). */
+  tall: boolean;
+  geo: THREE.BufferGeometry;
+  material: THREE.MeshToonMaterial;
+  shadow: boolean;
+  /** Chunk visibility window (includes the dither band). */
+  near: number;
+  far: number;
+};
+
+const levelCache = new WeakMap<Species, FloraLevel[]>();
+
+/**
+ * The LOD levels of a species: hi (wind, shadows) → mid → lo impostor, each
+ * with its per-instance distance window and cross-fade band.
+ */
+export function floraLevels(species: Species): FloraLevel[] {
+  const cached = levelCache.get(species);
+  if (cached) return cached;
+  const out: FloraLevel[] = [];
+  species.hi.computeBoundingBox();
+  const tall = species.material === "tree" && species.hi.boundingBox!.max.y > 2.5;
+  const band = species.dither;
+  const h = band / 2;
+  const next = species.mid ? "mid" : species.lo ? "lo" : null;
+  const far = Number.isFinite(species.far) ? species.far : 1e9;
+  if (!next) {
+    // Ground cover: nothing beyond the range — grow out of the ground instead of popping.
+    const lod: FloraLod = { range: species.range, mode: "hi", grow: species.grow };
+    out.push({ key: "hi", tall, geo: species.hi, material: floraMaterial(species.material, lod), shadow: species.shadow, near: 0, far: species.range });
+  } else if (band <= 0) {
+    // Hard two-level cut (row crops).
+    out.push({ key: "hi", tall, geo: species.hi, material: floraMaterial(species.material, { range: species.range, mode: "hi" }), shadow: species.shadow, near: 0, far: species.range });
+    out.push({ key: "lo", tall, geo: species.lo!, material: floraMaterial(species.material, { near: species.range, far }, false), shadow: false, near: species.range, far });
+  } else {
+    out.push({ key: "hi", tall, geo: species.hi, material: floraMaterial(species.material, { near: -1e9, far: species.range, dither: band }, true), shadow: species.shadow, near: 0, far: species.range + h });
+    let from = species.range;
+    if (species.mid) {
+      out.push({ key: "mid", tall, geo: species.mid, material: floraMaterial(species.material, { near: from, far: species.midRange, dither: band }, true), shadow: false, near: from - h, far: species.midRange + h });
+      from = species.midRange;
+    }
+    if (species.lo) {
+      // Far end: fade out over a wider band (only hedges stop short of the horizon).
+      out.push({ key: "lo", tall, geo: species.lo, material: floraMaterial(species.material, { near: from, far, dither: band }, false), shadow: false, near: from - h, far: far + h });
+    }
+  }
+  levelCache.set(species, out);
+  return out;
+}
+
+/** Chunk size per level: hi chunks are small (tight culling of the expensive model), impostors big. */
+export function levelChunk(species: Species, level: FloraLevel) {
+  return level.key === "hi" ? species.chunk : level.key === "mid" ? Math.max(species.chunk * 2, 160) : LO_CHUNK;
+}
+
 function chunkedInstances(species: Species, placements: Placement[]) {
   const group = new THREE.Group();
   group.name = species.id;
   if (!placements.length) return group;
-  const hiMat = floraMaterial(species.material, { range: species.range, mode: "hi" });
-  const size = species.chunk;
-  bucket(placements, size).forEach((list, key) => {
-    const [cx, cz] = key.split(",").map(Number);
-    const hi = instanced(species.hi, hiMat, list, species.shadow);
-    hi.visible = false;
-    group.add(hi);
-    lodRegistry.push({ minX: cx * size, maxX: (cx + 1) * size, minZ: cz * size, maxZ: (cz + 1) * size, hi, lo: null, range: species.range });
-  });
-  if (species.lo) {
-    // Distant impostors don't need shadows: the shadow camera only covers ~70 m.
-    const loMat = floraMaterial(species.material, { range: species.range, mode: "lo" });
-    bucket(placements, LO_CHUNK).forEach((list, key) => {
+  for (const level of floraLevels(species)) {
+    const size = levelChunk(species, level);
+    bucket(placements, size).forEach((list, key) => {
       const [cx, cz] = key.split(",").map(Number);
-      const lo = instanced(species.lo!, loMat, list, false);
-      lo.visible = false;
-      group.add(lo);
-      // `hi` is a dummy here: only the impostor toggles (hidden beyond `far`, or when entirely within range).
-      lodRegistry.push({ minX: cx * LO_CHUNK, maxX: (cx + 1) * LO_CHUNK, minZ: cz * LO_CHUNK, maxZ: (cz + 1) * LO_CHUNK, hi: DUMMY, lo, range: 0, far: species.far, inner: species.range });
+      const mesh = levelMesh(level, list);
+      mesh.visible = false;
+      group.add(mesh);
+      lodRegistry.push({ minX: cx * size, maxX: (cx + 1) * size, minZ: cz * size, maxZ: (cz + 1) * size, object: mesh, near: level.near, far: level.far });
     });
   }
   return group;
 }
 
-const DUMMY = new THREE.Object3D();
-
-/** Swap detail levels by distance from the camera. Call every frame (cheap). */
+/** Show the chunks whose distance span overlaps their level's window. Call every frame (cheap). */
 export function updateLods(lods: LodChunk[], x: number, z: number) {
   floraCamUniform.value.set(x, z);
   for (const c of lods) {
-    const dx = Math.max(c.minX - x, 0, x - c.maxX);
-    const dz = Math.max(c.minZ - z, 0, z - c.maxZ);
-    const d2 = dx * dx + dz * dz;
-    const near = d2 < c.range * c.range;
-    c.hi.visible = near;
-    if (c.lo) {
-      let show = !near && (c.far === undefined || d2 < c.far * c.far);
-      if (show && c.inner !== undefined) {
-        // Whole chunk inside the hi range → nothing for the impostor to draw.
-        const fx = Math.max(Math.abs(c.minX - x), Math.abs(c.maxX - x));
-        const fz = Math.max(Math.abs(c.minZ - z), Math.abs(c.maxZ - z));
-        show = fx * fx + fz * fz > c.inner * c.inner;
-      }
-      c.lo.visible = show;
-    }
+    const ax = Math.abs(c.minX - x);
+    const bx = Math.abs(c.maxX - x);
+    const az = Math.abs(c.minZ - z);
+    const bz = Math.abs(c.maxZ - z);
+    const dx = x < c.minX ? ax : x > c.maxX ? bx : 0;
+    const dz = z < c.minZ ? az : z > c.maxZ ? bz : 0;
+    const fx = Math.max(ax, bx);
+    const fz = Math.max(az, bz);
+    c.object.visible = dx * dx + dz * dz < c.far * c.far && fx * fx + fz * fz >= c.near * Math.abs(c.near);
   }
 }
 
 // ---------------------------------------------------------------------------
 // Scatter
 // ---------------------------------------------------------------------------
+
+/** Per-species shape variety: [min, max] vertical stretch, max random lean (rad). */
+export const TREE_SHAPE: Partial<Record<SpeciesId, [number, number, number]>> = {
+  broadleaf: [0.82, 1.2, 0.05],
+  maple: [0.85, 1.18, 0.05],
+  mapleRed: [0.85, 1.18, 0.05],
+  birch: [0.85, 1.3, 0.07],
+  birchGold: [0.85, 1.3, 0.07],
+  cherry: [0.85, 1.12, 0.05],
+  apple: [0.9, 1.1, 0.04],
+  pine: [0.82, 1.32, 0.035],
+  cypress: [0.8, 1.3, 0.03],
+  olive: [0.8, 1.12, 0.09],
+  palm: [0.9, 1.15, 0.1],
+  bamboo: [0.85, 1.2, 0.05],
+  bush: [0.7, 1.3, 0.06],
+  hedge: [0.85, 1.2, 0],
+  rock: [0.55, 1.25, 0.3],
+};
 
 /** Cherry trees near the road — the petal system spawns petals around these. */
 export type BlossomSite = { x: number; y: number; z: number; s: number };
@@ -201,14 +320,29 @@ export function createVegetation(world: World) {
     return l.id > 0 && l.edge >= margin;
   };
 
-  const jitter = (): Pick<Placement, "hue" | "lx" | "lz"> => ({
-    hue: rng() * 2 - 1,
-    lx: (rng() - 0.5) * 0.09,
-    lz: (rng() - 0.5) * 0.09,
-  });
-  const add = (id: SpeciesId, x: number, y: number, z: number, s: number, tint = 0.88 + rng() * 0.22, lean = 1) => {
-    const j = jitter();
-    bins[id].push({ x, y, z, s, r: rng() * Math.PI * 2, tint, hue: j.hue, lx: j.lx! * lean, lz: j.lz! * lean });
+  const tintField = createNoise2D(WORLD_SEED + 35);
+  const hueField = createNoise2D(WORLD_SEED + 36);
+  /**
+   * Natural variety: per-instance stretch & lean by species, and a patchy
+   * tint / hue so neighbouring stands differ slightly in colour.
+   */
+  const add = (id: SpeciesId, x: number, y: number, z: number, s: number, tint = 0.86 + rng() * 0.24, lean = 1) => {
+    const shape = TREE_SHAPE[id];
+    const field = tintField(x / 90, z / 90);
+    const hue = Math.max(-1, Math.min(1, hueField(x / 160, z / 160) * 0.7 + (rng() - 0.5) * 1.1));
+    const l = shape ? shape[2] * 2 : 0.09 * lean;
+    bins[id].push({
+      x,
+      y,
+      z,
+      s,
+      sy: shape ? shape[0] + rng() * (shape[1] - shape[0]) : 0.85 + rng() * 0.35,
+      r: rng() * Math.PI * 2,
+      tint: tint * (1 + 0.08 * field),
+      hue,
+      lx: (rng() - 0.5) * l,
+      lz: (rng() - 0.5) * l,
+    });
   };
   // Ground everything on the terrain *as drawn* (the mesh is a coarser
   // triangulation than `heightAt`): lowest drawn point under the footprint,
@@ -634,7 +768,7 @@ export function createVegetation(world: World) {
 
   const group = new THREE.Group();
   group.name = "flora";
-  for (const id of SPECIES_IDS) group.add(chunkedInstances(buildSpecies(id), bins[id]));
+  for (const id of SPECIES_IDS) group.add(chunkedInstances(getSpecies(id), bins[id]));
   floraStats = Object.fromEntries(SPECIES_IDS.map((id) => [id, bins[id].length]));
   return group;
 }

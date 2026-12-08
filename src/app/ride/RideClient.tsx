@@ -198,6 +198,7 @@ export default function RideClient({ workouts }: { workouts: WorkoutOption[] }) 
   }, [engine, allWorkouts, selectedWorkout, workoutActor, ftp, canControl]);
 
   // Dev only: /ride?autostart=1&at=2400&power=250&cam=side&bots=8 skips the lobby
+  // (&route=grand-cycloop&at=15000 rides the mainland; &eye=…&look=… fixes the camera)
   // (used by screenshot tooling and for quickly jumping around the map).
   useEffect(() => {
     if (process.env.NODE_ENV === "production" || !engine || phase !== "lobby") return;
@@ -210,6 +211,10 @@ export default function RideClient({ workouts }: { workouts: WorkoutOption[] }) 
     if (q.has("garage")) setCustomising(true);
     const cam = q.get("cam") as CameraMode | null;
     if (cam) setCamera(cam);
+    // `&eye=x,y,z&look=x,y,z`: fixed camera (world metres) for screenshots / flying round the archipelago.
+    const eye = q.get("eye")?.split(",").map(Number);
+    const look = q.get("look")?.split(",").map(Number);
+    if (eye?.length === 3 && look?.length === 3) engine.renderer.rig.devView = { eye: [eye[0], eye[1], eye[2]], at: [look[0], look[1], look[2]] };
   }, [engine, phase, onStart]);
 
   const togglePause = useCallback(() => {

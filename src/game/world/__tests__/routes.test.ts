@@ -17,8 +17,10 @@ import {
   ISLAND_LOOP_REVERSE_ID,
   ISLAND_TOUR_ID,
   ISLAND_TOUR_REVERSE_ID,
+  FLAT_SPRINT_GRADE,
   resolveRouteId,
   ROUTE_DEFINITIONS,
+  SEGMENT_GAP,
 } from "../routes";
 import { LOOP_ROAD } from "../roadNetwork";
 import { GRAVEL_ROLLING } from "../../core/route";
@@ -342,13 +344,13 @@ describe("routes over the new roads", () => {
         }
       }
     }
-    // Picked per direction, not mirrored: no reverse segment is a forward one backwards.
+    // Climbs are picked per direction: no reverse segment is a forward climb backwards (flat sprints may be).
     const a = world.routeById(f);
     const r = world.routeById(b);
     for (const s of r.segments) {
       for (const t of a.segments) {
         const overlap = Math.min(a.length - s.start, t.end) - Math.max(a.length - s.end, t.start);
-        expect(overlap).toBeLessThan(0.5 * (s.end - s.start));
+        if (s.kind === "climb" || t.kind === "climb") expect(overlap).toBeLessThan(0.5 * (s.end - s.start));
       }
     }
   });
@@ -386,5 +388,77 @@ describe("routes over the new roads", () => {
     // The tour rides the summit twice and every bit of the loop at least once except the west valley.
     expect(world.rides(ISLAND_TOUR_ID, LOOP_ROAD, 3000)).toBe(true);
     expect(world.rides(ISLAND_TOUR_ID, NORTH_ROAD, 1000)).toBe(true);
+  });
+});
+
+describe("segments both ways", () => {
+  const avgGrade = (r: Route, s: { start: number; end: number }) => (r.elevationAt(s.end) - r.elevationAt(s.start)) / (s.end - s.start);
+  /** `seg` of route `id` on its opposite route: [start, end] there (null if it doesn't ride that road). */
+  const onOpposite = (id: string, seg: { start: number; end: number }) => {
+    const r = world.routeById(id);
+    const o = world.routeById(r.oppositeId!);
+    const near = (d: number) => (Math.abs(o.length - r.length) < 1 ? o.length - d : undefined);
+    const a = world.project(id, seg.end, o.id, near(seg.end));
+    const b = world.project(id, seg.start, o.id, near(seg.start));
+    return a === null || b === null ? null : { o, start: a, end: b };
+  };
+
+  it("every flat sprint is raced the other way round too, over the same stretch, under its own name", () => {
+    let checked = 0;
+    for (const r of world.routes) {
+      if (!r.oppositeId) continue;
+      for (const s of r.segments) {
+        if (s.kind !== "sprint" || Math.abs(avgGrade(r, s)) > FLAT_SPRINT_GRADE) continue;
+        checked += 1;
+        const m = onOpposite(r.id, s);
+        expect(m).not.toBeNull();
+        // Ridden the other way: the stretch's end comes first there.
+        expect(m!.end).toBeGreaterThan(m!.start);
+        const twin = m!.o.segments.find((t) => t.kind === "sprint" && Math.min(t.end, m!.end) - Math.max(t.start, m!.start) > 0.9 * (s.end - s.start));
+        expect({ route: r.id, sprint: s.id, twin: !!twin }).toEqual({ route: r.id, sprint: s.id, twin: true });
+        expect(Math.abs(avgGrade(m!.o, twin!))).toBeLessThanOrEqual(FLAT_SPRINT_GRADE);
+        if (twin!.id !== s.id) expect(twin!.name).not.toBe(s.name);
+      }
+    }
+    expect(checked).toBeGreaterThanOrEqual(20);
+  });
+
+  it("reuses the forward sprints that were one-way before", () => {
+    const has = (id: string, seg: string) => world.routeById(id).segments.some((s) => s.id === seg);
+    expect(has(HARBOUR_LOOP_REVERSE_ID, "harbour-wall-sprint")).toBe(true);
+    expect(has(GRAVEL_REVERSE_ID, "orchard-lane-sprint")).toBe(true);
+    expect(has("causeway-castle", "lagoon-west-sprint")).toBe(true);
+    expect(has("causeway-castle-reverse", "upstream-sprint")).toBe(true);
+    expect(has("causeway-castle-reverse", "causeway-out-sprint")).toBe(true);
+    for (const id of ["sandpiper-sprint", "breakers-sprint"]) expect(has("saltwind-tt", id)).toBe(true);
+    for (const id of ["tideline-sprint", "marram-sprint"]) expect(has("saltwind-tt-reverse", id)).toBe(true);
+  });
+
+  it("never turns a climb into a descent the other way", () => {
+    for (const r of world.routes) {
+      if (!r.oppositeId) continue;
+      for (const c of r.segments.filter((s) => s.kind === "climb")) {
+        const m = onOpposite(r.id, c);
+        if (!m) continue;
+        for (const t of m.o.segments) {
+          const overlap = Math.min(t.end, m.end) - Math.max(t.start, m.start);
+          if (overlap > 0.3 * (c.end - c.start)) expect(avgGrade(m.o, t)).toBeGreaterThan(-0.01);
+        }
+      }
+    }
+  });
+
+  it("keeps every route's segments apart, mirrored ones with a sane gap", () => {
+    const mirrored = new Set(ROUTE_DEFINITIONS.flatMap((d) => (d.mirrorSprints ?? []).map((m) => `${d.id}:${m.id}`)));
+    for (const r of world.routes) {
+      const segs = [...r.segments].sort((a, b) => a.start - b.start);
+      for (let k = 0; k < segs.length; k += 1) {
+        for (let j = k + 1; j < segs.length; j += 1) {
+          const [a, b] = [segs[k], segs[j]];
+          expect(b.start).toBeGreaterThanOrEqual(a.end);
+          if (mirrored.has(`${r.id}:${a.id}`) || mirrored.has(`${r.id}:${b.id}`)) expect(b.start - a.end).toBeGreaterThanOrEqual(SEGMENT_GAP);
+        }
+      }
+    }
   });
 });

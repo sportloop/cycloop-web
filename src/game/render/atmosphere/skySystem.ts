@@ -13,7 +13,11 @@ import {
   type TimeOfDayOption,
   type WeatherOption,
 } from "./preferences";
+import { installShadowConditioning, snapToShadowTexels } from "./shadows";
 import { ATMO_UNIFORMS } from "./uniforms";
+
+// Before any program compiles: grazing-angle / box-edge shadow fade (see ./shadows).
+installShadowConditioning();
 
 /** Things built outside the atmosphere area that it needs to drive. */
 export type AtmosphereTargets = { water?: THREE.ShaderMaterial };
@@ -232,6 +236,8 @@ export function createSkySystem(init: SystemInit): WorldSystem {
       key.castShadow = key.intensity > 0.05;
       ctx.camera.getWorldDirection(forward);
       key.target.position.copy(ctx.cameraPosition).addScaledVector(forward, 25);
+      // Whole shadow texels only: shadow edges stay put instead of crawling as the camera moves.
+      snapToShadowTexels(key.target.position, env.keyLightDirection, (sc.right - sc.left) / key.shadow.mapSize.x);
       key.position.copy(key.target.position).addScaledVector(env.keyLightDirection, 300);
       key.target.updateMatrixWorld();
 

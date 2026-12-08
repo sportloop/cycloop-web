@@ -13,6 +13,21 @@ export const CAMERA_MODES: { id: CameraMode; label: string }[] = [
   { id: "aerial", label: "Aerial" },
 ];
 
+/** Rumble intensity per surface code (asphalt, gravel, cobble, strade, towpath, wood). */
+const RUMBLE = [0, 0.3, 1, 0.75, 0.5, 0.4];
+
+const hash1 = (i: number, s: number) => {
+  const x = Math.sin(i * 127.1 + s * 311.7) * 43758.5453;
+  return (x - Math.floor(x)) * 2 - 1;
+};
+/** Smooth 1D value noise in [-1, 1] (quintic-faded between hashed integer lattice values). */
+function valueNoise(t: number, seed: number) {
+  const i = Math.floor(t);
+  const f = t - i;
+  const u = f * f * f * (f * (f * 6 - 15) + 10);
+  return hash1(i, seed) * (1 - u) + hash1(i + 1, seed) * u;
+}
+
 type Rig = { back: number; height: number; side: number; lookAhead: number; lookHeight: number };
 
 const RIGS: Record<CameraMode, Rig> = {
@@ -64,6 +79,15 @@ export class CameraRig {
   snap() {
     this.initialised = false;
   }
+
+  /**
+   * Dev / screenshot override: a fixed camera at `eye` looking at `at`
+   * (world metres). `null` hands the camera back to the rig.
+   */
+  devView: { eye: [number, number, number]; at: [number, number, number] } | null = null;
+  private rumbleT = 0;
+  /** Smoothed rumble intensity 0..1 (eased across surface transitions). */
+  private rumble = 0;
 
   /** Swing `v` round the rider (pivot) by `yaw` radians (+ = heading increases). */
   private swing(v: THREE.Vector3, yaw: number) {
@@ -138,6 +162,25 @@ export class CameraRig {
       this.wasCinematic = false;
       this.camera.position.copy(this.position);
       this.camera.lookAt(this.target);
+    }
+    // Cobbles / strade / towpath / planks: a subtle handlebar-cam micro-vibration
+    // (chase & close views). Smooth value noise, mostly tiny pitch / roll, a hair
+    // of vertical; intensity scales with speed and eases in / out at surface
+    // changes so nothing ever makes the whole view jump.
+    const surface = r.surfaceAt(d);
+    const wantRumble = this.mode === "chase" || this.mode === "close" ? (RUMBLE[surface] ?? 0) * smoothstep(1.5, 9, rider.speed) : 0;
+    this.rumble += (wantRumble - this.rumble) * damp(2.2, dt);
+    if (this.rumble > 1e-3 && p === null) {
+      // Noise frequency grows gently with speed (≈ 5 → 11 Hz).
+      const t = (this.rumbleT += dt * (5 + Math.min(14, rider.speed) * 0.45));
+      const k = this.rumble;
+      this.camera.position.y += valueNoise(t, 0) * 0.006 * k;
+      this.camera.rotateX(valueNoise(t * 1.13, 17) * 0.0022 * k);
+      this.camera.rotateZ(valueNoise(t * 0.87, 41) * 0.0028 * k);
+    }
+    if (this.devView) {
+      this.camera.position.set(...this.devView.eye);
+      this.camera.lookAt(...this.devView.at);
     }
 
     this.fov += (fovTarget - this.fov) * damp(3, dt);

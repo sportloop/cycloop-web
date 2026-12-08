@@ -1,7 +1,8 @@
 import * as THREE from "three";
 import type { FrameContext, SystemFactory, WorldSystem } from "../systems";
 import { toonMaterial } from "../toon";
-import { getBlossomSites, type BlossomSite } from "./index";
+import { addFloraExclusion, getBlossomSites, type BlossomSite } from "./index";
+import { mainlandFloraSystem } from "./mainland";
 import { floraWindUniform } from "./wind";
 
 /** Drives the shared vegetation sway uniforms from the environment wind + world clock. */
@@ -130,7 +131,37 @@ function petalSystem(): WorldSystem {
   };
 }
 
+/** Billboard sight-line clearance radius (m): covers the V's arms and the verge in front of it. */
+const BILLBOARD_CLEAR = 15;
+
+/**
+ * Keeps trees from standing in front of roadside billboards: watches the event
+ * dressing (built per route, possibly later than the flora) for `billboard:*`
+ * installations and registers a clearance disc for each.
+ */
+function billboardClearance(scene: THREE.Scene): WorldSystem {
+  const object = new THREE.Group();
+  object.name = "flora-billboard-clearance";
+  const seen = new Set<string>();
+  let next = 0;
+  return {
+    name: "flora-billboard-clearance",
+    object,
+    update(ctx: FrameContext) {
+      if (ctx.time < next && ctx.time >= next - 5) return;
+      next = ctx.time + 2;
+      const root = scene.getObjectByName("event-route-dressing") ?? scene;
+      root.traverse((o) => {
+        if (!o.name.startsWith("billboard:") || seen.has(o.uuid)) return;
+        seen.add(o.uuid);
+        const p = o.getWorldPosition(new THREE.Vector3());
+        addFloraExclusion(p.x, p.z, BILLBOARD_CLEAR);
+      });
+    },
+  };
+}
+
 /** Systems owned by this area. Return factories; the renderer instantiates them. */
 export function createFloraSystems(): SystemFactory[] {
-  return [() => windSystem(), () => petalSystem()];
+  return [() => windSystem(), () => petalSystem(), mainlandFloraSystem, ({ scene }) => billboardClearance(scene)];
 }

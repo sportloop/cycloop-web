@@ -18,7 +18,7 @@ export default function FloraShowcase() {
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
-    const lod = params.get("lod") === "lo" ? "lo" : "hi";
+    const lod = params.get("lod") === "lo" ? "lo" : params.get("lod") === "mid" ? "mid" : "hi";
     const wind = Number(params.get("wind") ?? 0.6);
     const frozen = params.get("t");
     const only = params.get("only")?.split(",");
@@ -53,7 +53,7 @@ export default function FloraShowcase() {
     const out: { x: number; y: number; z: number; text: string }[] = [];
     const place = (id: (typeof ids)[number], x: number, z: number, scale: number) => {
       const sp = buildSpecies(id);
-      const geo = lod === "lo" && sp.lo ? sp.lo : sp.hi;
+      const geo = lod === "lo" && sp.lo ? sp.lo : lod === "mid" ? (sp.mid ?? sp.lo ?? sp.hi) : sp.hi;
       // A 3-instance InstancedMesh so the instancing + per-instance phase paths are exercised.
       const mesh = new THREE.InstancedMesh(geo, sp.material === "tree" ? mats.tree : mats.ground, 1);
       mesh.setMatrixAt(0, new THREE.Matrix4().compose(new THREE.Vector3(x, 0, z), new THREE.Quaternion(), new THREE.Vector3(scale, scale, scale)));

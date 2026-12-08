@@ -50,6 +50,8 @@ export type CorridorPath = {
   carveTo: number;
   /** Extra flat margin beyond `half` before the cut/fill slope starts. */
   flat: number;
+  /** Spans (along-path m) on a deck over water: no grading there. */
+  noCarve?: [number, number][];
 };
 
 export type PathSample = { x: number; y: number; z: number; tx: number; tz: number; grade: number };
@@ -424,7 +426,7 @@ export function buildTrafficNetwork(
   const roads: CorridorPath[] = routeRoads.map((r) => ({
     id: r.id,
     kind: "road" as const,
-    closed: false,
+    closed: r.closed,
     count: r.count,
     length: r.length,
     xs: r.xs,
@@ -434,63 +436,94 @@ export function buildTrafficNetwork(
     tzs: r.tzs,
     half: r.half,
     carveFrom: 0,
-    carveTo: r.length,
+    carveTo: r.closed ? r.count * PATH_STEP : r.length,
     flat: 3.2,
+    noCarve: r.bridges.length ? r.bridges : undefined,
   }));
 
   // --- Spatial grid over every path sample for carve / proximity queries.
   const paths = [highway, ...ramps, track, ...roads];
   /** Public roads first: highway, slip roads, farm track. */
   const liveCount = 2 + ramps.length;
+  // Dense CSR bucket grid (built once): cell → packed (pathIndex << 16 | sampleIndex),
+  // in path order then sample order (the visiting order the results depend on).
   const CELL = 24;
-  const grid = new Map<number, number[]>(); // packed (pathIndex << 16 | sampleIndex)
-  const key = (cx: number, cz: number) => (cx + 1000) * 4000 + (cz + 1000);
   let minX = Infinity;
   let maxX = -Infinity;
   let minZ = Infinity;
   let maxZ = -Infinity;
-  paths.forEach((p, pi) => {
+  for (const p of paths) {
     for (let i = 0; i < p.count; i += 1) {
-      const k = key(Math.floor(p.xs[i] / CELL), Math.floor(p.zs[i] / CELL));
-      const b = grid.get(k);
-      const v = (pi << 16) | i;
-      if (b) b.push(v);
-      else grid.set(k, [v]);
       minX = Math.min(minX, p.xs[i]);
       maxX = Math.max(maxX, p.xs[i]);
       minZ = Math.min(minZ, p.zs[i]);
       maxZ = Math.max(maxZ, p.zs[i]);
     }
-  });
+  }
+  const gx0 = Math.floor(minX / CELL);
+  const gz0 = Math.floor(minZ / CELL);
+  const gw = Math.floor(maxX / CELL) - gx0 + 1;
+  const gh = Math.floor(maxZ / CELL) - gz0 + 1;
+  const cellStart = new Int32Array(gw * gh + 1);
+  const cellOf = (p: CorridorPath, i: number) => (Math.floor(p.xs[i] / CELL) - gx0) * gh + (Math.floor(p.zs[i] / CELL) - gz0);
+  for (const p of paths) for (let i = 0; i < p.count; i += 1) cellStart[cellOf(p, i) + 1] += 1;
+  for (let c = 0; c < gw * gh; c += 1) cellStart[c + 1] += cellStart[c];
+  const cellItems = new Int32Array(cellStart[gw * gh]);
+  {
+    const fillAt = cellStart.slice(0, gw * gh);
+    paths.forEach((p, pi) => {
+      for (let i = 0; i < p.count; i += 1) cellItems[fillAt[cellOf(p, i)]++] = (pi << 16) | i;
+    });
+  }
 
-  const bestD = new Float32Array(paths.length);
-  const bestI = new Int32Array(paths.length);
+  const bestD = new Float32Array(paths.length).fill(Infinity);
+  const bestI = new Int32Array(paths.length).fill(-1);
+  /** Paths hit by the last query, ascending (callers iterate only these). */
+  const hit = new Int32Array(paths.length);
+  let hitCount = 0;
   const query = (x: number, z: number, maxDistance: number) => {
-    bestD.fill(Infinity);
-    bestI.fill(-1);
+    for (let k = 0; k < hitCount; k += 1) {
+      bestD[hit[k]] = Infinity;
+      bestI[hit[k]] = -1;
+    }
+    hitCount = 0;
     if (x < minX - maxDistance || x > maxX + maxDistance || z < minZ - maxDistance || z > maxZ + maxDistance) return false;
     const cells = Math.ceil(maxDistance / CELL);
-    const cx = Math.floor(x / CELL);
-    const cz = Math.floor(z / CELL);
-    let any = false;
-    for (let ix = cx - cells; ix <= cx + cells; ix += 1) {
-      for (let iz = cz - cells; iz <= cz + cells; iz += 1) {
-        const b = grid.get(key(ix, iz));
-        if (!b) continue;
-        for (const v of b) {
+    const cx = Math.floor(x / CELL) - gx0;
+    const cz = Math.floor(z / CELL) - gz0;
+    const ix0 = Math.max(0, cx - cells);
+    const ix1 = Math.min(gw - 1, cx + cells);
+    const iz0 = Math.max(0, cz - cells);
+    const iz1 = Math.min(gh - 1, cz + cells);
+    for (let ix = ix0; ix <= ix1; ix += 1) {
+      for (let iz = iz0; iz <= iz1; iz += 1) {
+        const c = ix * gh + iz;
+        const end = cellStart[c + 1];
+        for (let k = cellStart[c]; k < end; k += 1) {
+          const v = cellItems[k];
           const pi = v >> 16;
           const i = v & 0xffff;
           const p = paths[pi];
           const d2 = (p.xs[i] - x) ** 2 + (p.zs[i] - z) ** 2;
           if (d2 < bestD[pi]) {
+            if (bestI[pi] < 0) hit[hitCount++] = pi;
             bestD[pi] = d2;
             bestI[pi] = i;
-            any = true;
           }
         }
       }
     }
-    return any;
+    // Ascending path order (carve's sequential blend depends on it); hit lists are tiny.
+    for (let a = 1; a < hitCount; a += 1) {
+      const v = hit[a];
+      let b = a - 1;
+      while (b >= 0 && hit[b] > v) {
+        hit[b + 1] = hit[b];
+        b -= 1;
+      }
+      hit[b + 1] = v;
+    }
+    return hitCount > 0;
   };
 
   const carve = (x: number, z: number, base: number) => {
@@ -500,14 +533,15 @@ export function buildTrafficNetwork(
     if (!query(x, z, 62)) return base;
     let h = base;
     // Ramps after the highway so their beds win where they run close together; route roads last.
-    for (let pi = 0; pi < paths.length; pi += 1) {
+    for (let k = 0; k < hitCount; k += 1) {
+      const pi = hit[k];
       if (paths[pi].kind === "track") continue;
       const i = bestI[pi];
-      if (i < 0) continue;
       const p = paths[pi];
       const s = i * PATH_STEP;
       if (s < p.carveFrom - 4 || s > p.carveTo + 4) continue;
-      const along = smoothstep(p.carveFrom - 4, p.carveFrom + 2, s) * (1 - smoothstep(p.carveTo - 2, p.carveTo + 4, s));
+      let along = smoothstep(p.carveFrom - 4, p.carveFrom + 2, s) * (1 - smoothstep(p.carveTo - 2, p.carveTo + 4, s));
+      if (p.noCarve) for (const [a, b] of p.noCarve) along *= smoothstep(a + 6, a, s) + smoothstep(b - 6, b, s);
       if (along <= 0) continue;
       // Perpendicular distance to the centreline (better than nearest-sample distance).
       const lat = Math.abs((x - p.xs[i]) * -p.tzs[i] + (z - p.zs[i]) * p.txs[i]);
@@ -531,9 +565,9 @@ export function buildTrafficNetwork(
     if (!query(x, z, maxDistance + HIGHWAY_HALF)) return Infinity;
     let best = Infinity;
     const n = live ? liveCount : paths.length;
-    for (let pi = 0; pi < n; pi += 1) {
-      const i = bestI[pi];
-      if (i < 0) continue;
+    for (let k = 0; k < hitCount; k += 1) {
+      const pi = hit[k];
+      if (pi >= n) break;
       best = Math.min(best, Math.sqrt(bestD[pi]) - paths[pi].half);
     }
     return best;
@@ -542,9 +576,10 @@ export function buildTrafficNetwork(
   const roadsNear = (x: number, z: number, maxDistance: number) => {
     const out: { id: string; s: number; edge: number }[] = [];
     if (!roads.length || !query(x, z, maxDistance + 8)) return out;
-    for (let pi = liveCount; pi < paths.length; pi += 1) {
+    for (let k = 0; k < hitCount; k += 1) {
+      const pi = hit[k];
+      if (pi < liveCount) continue;
       const i = bestI[pi];
-      if (i < 0) continue;
       const p = paths[pi];
       // Perpendicular distance (not just to the nearest sample).
       const lat = Math.abs((x - p.xs[i]) * -p.tzs[i] + (z - p.zs[i]) * p.txs[i]);

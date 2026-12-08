@@ -4,22 +4,29 @@ import type { GameEvent } from "../core/events";
 import type { SegmentDefinition } from "../core/segments";
 import { routePos, type RiderId, type RiderState } from "../core/types";
 import type { World } from "../world/island";
+import { WORLD_SIZE } from "../world/island";
+import { smoothstep } from "../core/math";
 import { CameraRig, type CameraMode } from "./camera";
 import { PALETTE } from "./palette";
 import { RiderView } from "./riderModel";
 import { createRoadLine } from "./road";
-import { createRoadNetwork } from "./roads";
+import { createRoadNetwork, updateRoadChunks } from "./roads";
 import { createScenery, updateLods, type Animated, type LodChunk } from "./scenery";
 import { createTerrain } from "./terrain";
+import { StreamedTerrain, installHaze } from "./terrainStream";
 import { createWater } from "./water";
 import { createEnvironmentState, type EnvironmentState } from "./environment";
 import { SYSTEM_FACTORIES } from "./systemRegistry";
 import { ToonPostPipeline } from "./atmosphere/post";
 import type { FrameContext, RiderSnapshot, WorldSystem } from "./systems";
+import { WorkQueue, installShaderWarmer, installWorkQueue } from "./workQueue";
 
 export type RendererQuality = "high" | "low";
 
 const SUN_DIRECTION = new THREE.Vector3(-0.45, 0.72, 0.52).normalize();
+/** Island village / wind turbines are hidden beyond these distances (m, from their bounds). */
+const FAR_VILLAGE = 4000;
+const FAR_TURBINES = 9000;
 
 /** Owns the three.js scene. Knows nothing about sensors, workouts or React. */
 export class GameRenderer {
@@ -28,6 +35,22 @@ export class GameRenderer {
   readonly camera: THREE.PerspectiveCamera;
   readonly rig: CameraRig;
   private water: ReturnType<typeof createWater>;
+  /** Terrain beyond the island's square (mainland): quadtree LOD, built lazily. */
+  readonly terrainStream: StreamedTerrain;
+  private roadNetwork: THREE.Group;
+  /** Construction time per part (ms) — dev stats. */
+  readonly buildMs = { terrain: 0, stream: 0, roads: 0, scenery: 0, systems: 0, total: 0 };
+  /** Deferred scene work (road tiles, mainland kits, …): nearest first, a few ms per frame. */
+  readonly work = new WorkQueue();
+  /** Per-frame budget for `work` + terrain streaming once warmed up (ms). */
+  workBudgetMs = 4;
+  /** Shaders for the initial scene compile in the background; frames are skipped until then. */
+  private warm: { ready: boolean; since: number } = { ready: false, since: 0 };
+  /** performance.now() of the first frame actually drawn (dev stats). */
+  firstFrameAt = 0;
+  private frames = 0;
+  /** Island dressing hidden by camera distance once far out over the archipelago. */
+  private farCull: { object: THREE.Object3D; x: number; z: number; r: number; far: number }[] = [];
   private animated: Animated[] = [];
   private lods: LodChunk[] = [];
   private riders = new Map<RiderId, RiderView>();
@@ -68,27 +91,77 @@ export class GameRenderer {
     container.appendChild(renderer.domElement);
     this.renderer = renderer;
 
-    this.camera = new THREE.PerspectiveCamera(62, 1, 0.1, 12000);
+    // Far enough for the archipelago (Mount Ashcrown is ~14 km from the island).
+    // Near 0.25: the closest rig (side / close) sits ≥ 1.5 m off the rider; a
+    // deeper near plane buys depth precision for the 45 km view (shore shimmer).
+    this.camera = new THREE.PerspectiveCamera(62, 1, 0.25, 45000);
+    installHaze();
     this.scene.fog = new THREE.Fog(PALETTE.fog, 350, 3800);
     this.scene.background = new THREE.Color(PALETTE.skyHorizon);
 
     // Sky, sun/moon, hemisphere light and clouds live in the atmosphere system.
+    installWorkQueue(this.scene, this.work);
+    // Compile an object's shaders off the main thread (KHR_parallel_shader_compile) before it's shown.
+    installShaderWarmer(this.scene, (object) => {
+      const was = object.visible;
+      object.visible = true;
+      let p: Promise<unknown>;
+      try {
+        p = renderer.compileAsync(object, this.camera, this.scene);
+      } catch {
+        p = Promise.resolve();
+      } finally {
+        object.visible = was;
+      }
+      return p.then(
+        () => undefined,
+        () => undefined
+      );
+    });
 
+    const tBuild = performance.now();
+    let tMark = tBuild;
+    const lap = (k: keyof GameRenderer["buildMs"]) => {
+      const now = performance.now();
+      this.buildMs[k] = now - tMark;
+      tMark = now;
+    };
     const terrainSegments = quality === "high" ? 360 : 240;
     const terrain = createTerrain(world, terrainSegments);
+    lap("terrain");
     this.scene.add(terrain.mesh);
-    this.water = createWater(SUN_DIRECTION, terrain.heightMap);
+    this.terrainStream = new StreamedTerrain(world, quality);
+    this.scene.add(this.terrainStream.group);
+    lap("stream");
+    this.water = createWater(SUN_DIRECTION, terrain.heightMap, {
+      texture: this.terrainStream.depthTexture,
+      rect: this.terrainStream.depthArea,
+    });
     this.scene.add(this.water.mesh);
     // Handles the atmosphere system drives (time of day / weather).
     this.scene.userData.atmosphere = { water: this.water.material };
     const anisotropy = renderer.capabilities.getMaxAnisotropy();
     // Race route, carriageway, slip roads and every junction: one road graph (world/roadNetwork.ts).
-    this.scene.add(createRoadNetwork(world, anisotropy, terrainSegments));
+    // Off-island road tiles stream in through the work queue as the camera nears them.
+    this.roadNetwork = createRoadNetwork(world, anisotropy, terrainSegments, this.work);
+    this.scene.add(this.roadNetwork);
     this.scene.add(createRoadLine(world.route, 0));
+    lap("roads");
     const scenery = createScenery(world, segments);
     this.scene.add(scenery.group);
     this.animated = scenery.animated;
     this.lods = scenery.lods;
+    // Seen from the mainland the island's village (and wind turbines) shrink to
+    // a few pixels: hide them (and skip their matrix walk) when far out.
+    for (const o of scenery.group.children) {
+      const far = o.name === "village" ? FAR_VILLAGE : o.name === "turbines" ? FAR_TURBINES : 0;
+      if (!far) continue;
+      const box = new THREE.Box3().setFromObject(o);
+      if (box.isEmpty()) continue;
+      const c = box.getCenter(new THREE.Vector3());
+      this.farCull.push({ object: o, x: c.x, z: c.z, r: Math.hypot(box.max.x - box.min.x, box.max.z - box.min.z) / 2, far });
+    }
+    lap("scenery");
 
     this.post = new ToonPostPipeline(renderer, { quality });
 
@@ -97,6 +170,18 @@ export class GameRenderer {
       if (!system) continue;
       this.systems.push(system);
       this.scene.add(system.object);
+    }
+    lap("systems");
+    this.buildMs.total = performance.now() - tBuild;
+    // Compile the start scene's shaders in parallel instead of stalling the first frame on them.
+    this.warm.since = performance.now();
+    try {
+      renderer.compileAsync(this.scene, this.camera).then(
+        () => (this.warm.ready = true),
+        () => (this.warm.ready = true)
+      );
+    } catch {
+      this.warm.ready = true;
     }
 
     // Carved terrain (road cuttings, traffic corridor) — natural height would lift the camera out of cuttings.
@@ -244,13 +329,25 @@ export class GameRenderer {
     const p = this.camera.position;
 
     this.water.material.uniforms.time.value = this.elapsed;
+    this.water.follow(p.x, p.z);
+    // While the first frames warm up, background work may take a larger slice.
+    const budget = this.frames < 20 ? Math.max(this.workBudgetMs, 10) : this.workBudgetMs;
+    this.terrainStream.update(p, dt, budget);
+    updateRoadChunks(this.roadNetwork, p.x, p.z);
     updateLods(this.lods, p.x, p.z);
+    for (const f of this.farCull) {
+      const on = Math.hypot(f.x - p.x, f.z - p.z) - f.r < f.far;
+      if (on === f.object.visible) continue;
+      f.object.visible = on;
+      f.object.matrixWorldAutoUpdate = on;
+    }
     for (const a of this.animated) {
       if (a.object) {
         const d = a.cullDistance ?? 300;
         const o = a.object.position;
         const visible = (o.x - p.x) ** 2 + (o.z - p.z) ** 2 < d * d;
         a.object.visible = visible;
+        a.object.matrixWorldAutoUpdate = visible;
         if (!visible) continue;
       }
       a.update(this.elapsed);
@@ -263,9 +360,14 @@ export class GameRenderer {
     ctx.riders = list;
     ctx.events = events;
     for (const system of this.systems) system.update(ctx);
+    this.work.run(budget);
 
+    // Hold the first frame until the start scene's shaders are compiled (≤ 4 s).
+    if (!this.warm.ready && performance.now() - this.warm.since < 4000) return;
     this.applyPost();
     this.post.render(this.scene, this.camera);
+    if (!this.frames) this.firstFrameAt = performance.now();
+    this.frames += 1;
   }
 
   private tilt = 0;
@@ -280,7 +382,11 @@ export class GameRenderer {
     s.lift.copy(g.lift);
     s.gain.copy(g.gain);
     s.bloom = g.bloom;
-    s.mistDensity = g.mistDensity;
+    // Height mist is tuned for the island's short views; over the mainland's
+    // long low views it would white everything out, so it thins away from the island.
+    const cp = this.camera.position;
+    const off = Math.max(Math.abs(cp.x), Math.abs(cp.z)) - WORLD_SIZE / 2;
+    s.mistDensity = g.mistDensity * (1 - 0.6 * smoothstep(0, 1500, off));
     s.mistFalloff = g.mistFalloff;
     s.mistColor.copy(g.mistColor);
     s.mistBase = 0;
@@ -301,6 +407,7 @@ export class GameRenderer {
     this.resizeObserver.disconnect();
     this.riders.forEach((v) => v.dispose());
     this.systems.forEach((s) => s.dispose?.());
+    this.terrainStream.dispose();
     this.post.dispose();
     this.scene.traverse((o) => {
       if (o instanceof THREE.Mesh) {
