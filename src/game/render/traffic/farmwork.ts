@@ -8,9 +8,13 @@ import { box, colorize, cyl, merge, taper, type Part } from "./kit";
 
 /**
  * Working farm vehicles from the land-use plan (world/landscape.ts): tractors
- * ploughing / mowing a field in back-and-forth runs and a pickup shuttling
- * between the road and its farmyard. Each one follows a closed, smoothed loop;
- * position is a pure function of world time (no state, no teleports).
+ * ploughing / mowing a field in back-and-forth runs. Each one follows a
+ * closed, smoothed loop inside its field; position is a pure function of world
+ * time (no state, no teleports).
+ *
+ * The plan's pickup shuttle (yard → lane → road verge and back) is not
+ * animated: it drove onto / alongside the race roads. The farmstead keeps its
+ * parked pickup prop in the yard instead.
  */
 
 const BODY: Record<string, [string, string]> = {
@@ -165,12 +169,14 @@ function travel(w: WorkPath, L: number, t: number) {
 
 export function createFarmWorkSystem(init: SystemInit): WorldSystem | null {
   const plan = getLandscape();
-  if (!plan.work.length) return null;
+  // In-field work only: nothing that drives out onto the roads riders use.
+  const work = plan.work.filter((w) => w.kind !== "pickup");
+  if (!work.length) return null;
   const root = new THREE.Group();
   root.name = "traffic-farmwork";
   const mat = toonVertexColors({ thickness: 0.003 });
   const surface = createSurfaceSampler(init.world);
-  const items = plan.work.map((w) => {
+  const items = work.map((w) => {
     const rig = buildRig(w.kind, mat);
     root.add(rig.root);
     const cum = loopTable(w.pts);

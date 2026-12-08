@@ -2,8 +2,10 @@ import { createNoise2D, fbm } from "../core/noise";
 import { smoothstep } from "../core/math";
 import { buildLoopPath, Route, type LoopSpline } from "../core/route";
 import type { SegmentDefinition } from "../core/segments";
+import { mainlandAffects, mainlandHeight } from "./mainland";
 import { buildRoadNetwork, LOOP_ROAD, type RoadNetwork } from "./roadNetwork";
-import { buildRouteRoads, loopLookup, type RouteRoad } from "./routeRoads";
+import { buildRouteRoads, loopLookup, ROUTE_ROAD_SPECS, type RouteRoad } from "./routeRoads";
+import { mainlandRoadSpecs } from "./mainlandRoads";
 import { buildRoutes, ISLAND_LOOP_ID, type RouteRegistry } from "./routes";
 import { buildTrafficNetwork, PATH_STEP, registerTrafficNetwork, settleTrack, type TrafficNetwork } from "./traffic";
 
@@ -28,8 +30,21 @@ const gauss = (x: number, z: number, cx: number, cz: number, sigma: number) =>
 
 export const MOUNTAIN = { x: 380, z: -480, height: 150, sigma: 420 };
 
-/** Natural terrain height before the road corridor is carved in. */
+/**
+ * Natural terrain height before road corridors are carved in, for the whole
+ * archipelago: Cycloop Island composed with the mainland (world/mainland.ts).
+ * The island's own shape is untouched wherever it is higher (all its land);
+ * the mainland only reaches into the island's square as shallow banks.
+ */
 export function naturalHeight(x: number, z: number): number {
+  const h = islandNaturalHeight(x, z);
+  // Island land is never overlapped by the mainland (a strait in between; its banks are below sea level).
+  if (h > 0) return h;
+  return mainlandAffects(x, z) ? Math.max(h, mainlandHeight(x, z)) : h;
+}
+
+/** Cycloop Island's natural height on its own (open sea floor beyond its shelf). */
+export function islandNaturalHeight(x: number, z: number): number {
   const r =
     Math.hypot(x * 0.92, z * 1.08) + fbm(coastNoise, x / 520, z / 520, 3) * 260;
   const land = 1 - smoothstep(950, 1350, r);
@@ -133,8 +148,18 @@ export type World = {
 
 let cached: World | null = null;
 
+/** Time spent building each part of the world (ms) — dev / perf stats. */
+export const WORLD_BUILD_MS: Record<string, number> = {};
+
 export function getWorld(): World {
   if (cached) return cached;
+  let tMark = typeof performance !== "undefined" ? performance.now() : 0;
+  const lap = (k: string) => {
+    if (typeof performance === "undefined") return;
+    const now = performance.now();
+    WORLD_BUILD_MS[k] = (WORLD_BUILD_MS[k] ?? 0) + now - tMark;
+    tMark = now;
+  };
   // The loop road's centreline (the graph edge both island-loop routes ride).
   const road = new Route({
     id: LOOP_ROAD,
@@ -146,6 +171,7 @@ export function getWorld(): World {
       maxGrade: 0.14,
     }),
   });
+  lap("loop");
 
   /**
    * Final terrain height: natural terrain blended into the road corridor so
@@ -153,12 +179,18 @@ export function getWorld(): World {
    */
   // Live roads are graded in after the race route (the route itself is
   // built from natural terrain, so its profile is unaffected).
-  const routeRoads = buildRouteRoads(naturalHeight, loopLookup(road, LOOP_ROAD));
+  const specs = [...ROUTE_ROAD_SPECS, ...mainlandRoadSpecs(naturalHeight)];
+  lap("specs");
+  const routeRoads = buildRouteRoads(naturalHeight, loopLookup(road, LOOP_ROAD), specs);
+  lap("routeRoads");
   const traffic = buildTrafficNetwork(road, naturalHeight, routeRoads);
   registerTrafficNetwork(traffic);
+  lap("traffic");
   const roads = buildRoadNetwork(road, traffic, PATH_STEP, routeRoads);
+  lap("roadNetwork");
   // Rideable routes are assembled from the road graph.
   const registry = buildRoutes(roads);
+  lap("routes");
   const route = registry.routeById(ISLAND_LOOP_ID);
   const segments = route.segments;
 
@@ -182,6 +214,7 @@ export function getWorld(): World {
     return Math.min(h, roads.groundCap(x, z));
   };
   settleTrack(traffic, heightAt);
+  lap("settle");
 
   cached = {
     route,

@@ -19,12 +19,33 @@ import type { Route } from "../core/route";
  * Pure and deterministic (no three.js, no world access).
  */
 
-export type SurfaceKind = "asphalt" | "gravel";
+export type SurfaceKind = "asphalt" | "gravel" | "cobble" | "strade" | "towpath" | "wood";
 /** Cross-section style (see EDGE_STYLES in roadNetwork.ts). */
-export type RouteRoadStyle = "route" | "lane" | "gravel";
+export type RouteRoadStyle = "route" | "lane" | "gravel" | "cobble" | "strade" | "towpath" | "causeway" | "bridge-wood" | "bridge-stone";
 
-/** Where a road end sits on another edge: that edge's id and distance along it. */
-export type RoadAttach = { edge: string; s: number };
+/**
+ * Where a road end sits on another edge: that edge's id and distance along
+ * it — or a world point `at`, resolved to the nearest spot of the edge (or of
+ * a chain: see `RouteRoadSpec.sections`) when the road is built.
+ */
+export type RoadAttach = { edge: string; s?: number; at?: [number, number] };
+/** A resolved attachment (edge id + distance). */
+export type ResolvedAttach = { edge: string; s: number };
+
+/**
+ * One section of a chained road: the spec's centreline and profile are built
+ * once and cut into consecutive edges (so a bridge, a cobbled climb or a
+ * causeway can sit inside a longer road with its own style / surface).
+ */
+export type RoadSection = {
+  id: string;
+  name?: string;
+  style: RouteRoadStyle;
+  /** The section ends at this `via` index (the last section runs to the road's end). */
+  to?: number;
+  /** Temporary connection (see mainlandRoads.ts), to be replaced in a later round. */
+  provisional?: boolean;
+};
 
 export type RouteRoadSpec = {
   id: string;
@@ -35,14 +56,23 @@ export type RouteRoadSpec = {
   from?: RoadAttach;
   /** … and ends on this one. */
   to?: RoadAttach;
-  /** Ground-plane control points between the ends. */
+  /** Ground-plane control points between the ends (a closed loop's control points when `closed`). */
   via: [number, number][];
+  /** A closed loop (crit circuits, courtyard loops): no attachments; other roads tee onto it. */
+  closed?: boolean;
+  /** Cut the road into separate edges (ids per section; the spec id names the chain). */
+  sections?: RoadSection[];
   /** Straight run (m) off each attached end before the spline takes over. */
   lead?: number;
   minElevation?: number;
+  /** Extra clearance floor (m) per point (bridges over rivers): the profile is lifted to it with gentle ramps. */
+  minAt?: (x: number, z: number) => number;
+  /** Detect bridge decks (water under the road): returns the water level at (x, z), or null for dry ground. */
+  waterAt?: (x: number, z: number) => number | null;
   maxGrade?: number;
   /** Elevation smoothing window (m). */
   smoothing?: number;
+  provisional?: boolean;
 };
 
 /** A built road: an open centreline sampled every `step` m. */
@@ -52,8 +82,16 @@ export type RouteRoad = {
   style: RouteRoadStyle;
   surface: SurfaceKind;
   half: number;
-  from?: RoadAttach;
-  to?: RoadAttach;
+  from?: ResolvedAttach;
+  to?: ResolvedAttach;
+  /** Closed loop (the last sample joins the first). */
+  closed: boolean;
+  /** Chain this road is a section of (and where the section starts on it, m). */
+  chain?: string;
+  chainFrom?: number;
+  /** Spans (m along this road) carried on a deck over water: no terrain grading there. */
+  bridges: [number, number][];
+  provisional?: boolean;
   count: number;
   length: number;
   xs: Float32Array;
@@ -66,7 +104,30 @@ export type RouteRoad = {
 export const ROAD_STEP = 2;
 
 /** Paved half widths (m) per style; keep in sync with EDGE_STYLES. */
-export const STYLE_HALF: Record<RouteRoadStyle, number> = { route: 4, lane: 3.5, gravel: 3 };
+export const STYLE_HALF: Record<RouteRoadStyle, number> = {
+  route: 4,
+  lane: 3.5,
+  gravel: 3,
+  cobble: 3.5,
+  strade: 3.2,
+  towpath: 2.2,
+  causeway: 4,
+  "bridge-wood": 3.5,
+  "bridge-stone": 4,
+};
+
+/** Riding surface per style. */
+export const STYLE_SURFACE: Record<RouteRoadStyle, SurfaceKind> = {
+  route: "asphalt",
+  lane: "asphalt",
+  gravel: "gravel",
+  cobble: "cobble",
+  strade: "strade",
+  towpath: "towpath",
+  causeway: "asphalt",
+  "bridge-wood": "wood",
+  "bridge-stone": "cobble",
+};
 
 export const HARBOUR_FRONT = "harbour-front";
 export const FARM_GRAVEL = "farm-gravel";
@@ -280,40 +341,172 @@ function blurOpen(v: Float32Array, r: number) {
 /** Point, tangent and elevation of an edge centreline at distance `s` (closed edges wrap). */
 export type EdgeLookup = (edge: string, s: number) => { x: number; z: number; y: number; tx: number; tz: number } | null;
 
+/** Built roads and chains so far (attachments resolve against them). */
+type Built = { roads: RouteRoad[]; byId: Map<string, RouteRoad>; chains: Map<string, RouteRoad[]> };
+
+function sampleRoad(r: RouteRoad, s: number) {
+  const L = r.closed ? r.count * ROAD_STEP : r.length;
+  const g = r.closed ? (((s % L) + L) % L) / ROAD_STEP : clamp(s / ROAD_STEP, 0, r.count - 1);
+  const i = Math.min(r.closed ? r.count - 1 : r.count - 2, Math.floor(g));
+  const j = r.closed ? (i + 1) % r.count : i + 1;
+  const t = g - i;
+  return {
+    x: r.xs[i] + (r.xs[j] - r.xs[i]) * t,
+    z: r.zs[i] + (r.zs[j] - r.zs[i]) * t,
+    y: r.ys[i] + (r.ys[j] - r.ys[i]) * t,
+    tx: r.txs[i],
+    tz: r.tzs[i],
+  };
+}
+
+function nearestOn(r: RouteRoad, x: number, z: number) {
+  let best = Infinity;
+  let bi = 0;
+  for (let i = 0; i < r.count; i += 1) {
+    const d = (r.xs[i] - x) ** 2 + (r.zs[i] - z) ** 2;
+    if (d < best) {
+      best = d;
+      bi = i;
+    }
+  }
+  return { i: bi, d: Math.sqrt(best) };
+}
+
 /**
  * Build every road in `specs` (in order: a road may attach to one built
- * before it). `edgeAt` resolves attachments on existing edges (the loop).
+ * before it). `edgeAt` resolves attachments on existing edges (the loop);
+ * `locate` finds the nearest distance on them for attachments by point.
  */
 export function buildRouteRoads(
   naturalHeight: (x: number, z: number) => number,
   edgeAt: EdgeLookup,
-  specs: RouteRoadSpec[] = ROUTE_ROAD_SPECS
+  specs: RouteRoadSpec[] = ROUTE_ROAD_SPECS,
+  locate?: (edge: string, x: number, z: number) => number | null
 ): RouteRoad[] {
-  const built: RouteRoad[] = [];
-  const lookup: EdgeLookup = (edge, s) => {
-    const r = built.find((b) => b.id === edge);
-    if (!r) return edgeAt(edge, s);
-    const f = clamp(s / ROAD_STEP, 0, r.count - 1);
-    const i = Math.min(r.count - 2, Math.floor(f));
-    const t = f - i;
-    return {
-      x: r.xs[i] + (r.xs[i + 1] - r.xs[i]) * t,
-      z: r.zs[i] + (r.zs[i + 1] - r.zs[i]) * t,
-      y: r.ys[i] + (r.ys[i + 1] - r.ys[i]) * t,
-      tx: r.txs[i],
-      tz: r.tzs[i],
-    };
+  naturalHeightRef = naturalHeight;
+  const built: Built = { roads: [], byId: new Map(), chains: new Map() };
+  const resolve = (a: RoadAttach | undefined, who: string): ResolvedAttach | undefined => {
+    if (!a) return undefined;
+    const chain = built.chains.get(a.edge);
+    const own = built.byId.get(a.edge);
+    if (a.at) {
+      const [x, z] = a.at;
+      if (chain || own) {
+        let best: { r: RouteRoad; i: number; d: number } | null = null;
+        for (const r of chain ?? [own!]) {
+          const n = nearestOn(r, x, z);
+          if (!best || n.d < best.d) best = { r, ...n };
+        }
+        // Keep clear of a section's very ends (a tee needs the parent on both sides).
+        const i = best!.r.closed ? best!.i : clamp(best!.i, Math.min(10, best!.r.count - 1), Math.max(0, best!.r.count - 11));
+        return { edge: best!.r.id, s: i * ROAD_STEP };
+      }
+      const s = locate?.(a.edge, x, z);
+      if (s === null || s === undefined) throw new Error(`Road ${who}: can't locate ${a.edge}`);
+      return { edge: a.edge, s };
+    }
+    if (a.s === undefined) throw new Error(`Road ${who}: attachment on ${a.edge} needs s or at`);
+    if (chain) {
+      for (const r of chain) {
+        const s0 = r.chainFrom ?? 0;
+        if (a.s >= s0 && a.s <= s0 + r.length) return { edge: r.id, s: a.s - s0 };
+      }
+      throw new Error(`Road ${who}: ${a.s} is off chain ${a.edge}`);
+    }
+    return { edge: a.edge, s: a.s };
   };
-  for (const spec of specs) built.push(buildRoad(spec, naturalHeight, lookup));
-  return built;
+  const lookup: EdgeLookup = (edge, s) => {
+    const r = built.byId.get(edge);
+    if (!r) return edgeAt(edge, s);
+    return sampleRoad(r, s);
+  };
+  for (const spec of specs) {
+    const from = resolve(spec.from, spec.id);
+    const to = resolve(spec.to, spec.id);
+    const road = spec.closed ? buildClosedRoad(spec, naturalHeight) : buildRoad(spec, naturalHeight, lookup, from, to);
+    const parts = spec.sections?.length ? cutSections(spec, road.road, road.marks) : [road.road];
+    for (const r of parts) {
+      built.roads.push(r);
+      built.byId.set(r.id, r);
+    }
+    if (spec.sections?.length) built.chains.set(spec.id, parts);
+  }
+  return built.roads;
 }
 
-function buildRoad(spec: RouteRoadSpec, naturalHeight: (x: number, z: number) => number, edgeAt: EdgeLookup): RouteRoad {
+/** Close the profile with a gradient cap (raise-only when `raiseOnly`). */
+function gradeCap(ys: Float32Array, rise: number, closed: boolean, raiseOnly = false) {
+  const n = ys.length;
+  const up = Float32Array.from(ys);
+  const lo = Float32Array.from(ys);
+  for (let pass = 0; pass < 2; pass += 1) {
+    for (let k = 1; k <= (closed ? n : n - 1); k += 1) {
+      const i = k % n;
+      const p = k - 1;
+      up[i] = Math.min(up[i], up[p] + rise);
+      lo[i] = Math.max(lo[i], lo[p] - rise);
+    }
+    for (let k = closed ? n - 1 : n - 2; k >= 0; k -= 1) {
+      const q = (k + 1) % n;
+      up[k] = Math.min(up[k], up[q] + rise);
+      lo[k] = Math.max(lo[k], lo[q] - rise);
+    }
+  }
+  for (let i = 0; i < n; i += 1) ys[i] = raiseOnly ? lo[i] : (up[i] + lo[i]) / 2;
+}
+
+/** Spans (m) where the deck is over water (sea or river) — no grading under them. */
+function findBridges(spec: RouteRoadSpec, xs: Float32Array, zs: Float32Array, ys: Float32Array, naturalHeight: (x: number, z: number) => number) {
+  const out: [number, number][] = [];
+  if (!spec.waterAt) return out;
+  const n = xs.length;
+  let s0 = -1;
+  for (let i = 0; i <= n; i += 1) {
+    let wet = false;
+    if (i < n) {
+      const w = spec.waterAt(xs[i], zs[i]);
+      wet = w !== null && naturalHeight(xs[i], zs[i]) < w + 0.4 && ys[i] > w + 1.5;
+    }
+    if (wet && s0 < 0) s0 = i;
+    if (!wet && s0 >= 0) {
+      const a = Math.max(0, (s0 - 5) * ROAD_STEP);
+      const b = Math.min((n - 1) * ROAD_STEP, (i + 4) * ROAD_STEP);
+      if (out.length && a - out[out.length - 1][1] < 30) out[out.length - 1][1] = b;
+      else out.push([a, b]);
+      s0 = -1;
+    }
+  }
+  return out;
+}
+
+function tangents(xs: Float32Array, zs: Float32Array, closed: boolean) {
+  const count = xs.length;
+  const txs = new Float32Array(count);
+  const tzs = new Float32Array(count);
+  for (let i = 0; i < count; i += 1) {
+    const p = closed ? (i - 1 + count) % count : Math.max(0, i - 1);
+    const n = closed ? (i + 1) % count : Math.min(count - 1, i + 1);
+    const dx = xs[n] - xs[p];
+    const dz = zs[n] - zs[p];
+    const l = Math.hypot(dx, dz) || 1;
+    txs[i] = dx / l;
+    tzs[i] = dz / l;
+  }
+  return { txs, tzs };
+}
+
+function buildRoad(
+  spec: RouteRoadSpec,
+  naturalHeight: (x: number, z: number) => number,
+  edgeAt: EdgeLookup,
+  from?: ResolvedAttach,
+  to?: ResolvedAttach
+): { road: RouteRoad; marks: number[] } {
   const lead = spec.lead ?? 14;
-  const a = spec.from ? edgeAt(spec.from.edge, spec.from.s) : null;
-  const b = spec.to ? edgeAt(spec.to.edge, spec.to.s) : null;
-  if (spec.from && !a) throw new Error(`Road ${spec.id}: unknown edge ${spec.from.edge}`);
-  if (spec.to && !b) throw new Error(`Road ${spec.id}: unknown edge ${spec.to.edge}`);
+  const a = from ? edgeAt(from.edge, from.s) : null;
+  const b = to ? edgeAt(to.edge, to.s) : null;
+  if (from && !a) throw new Error(`Road ${spec.id}: unknown edge ${from.edge}`);
+  if (to && !b) throw new Error(`Road ${spec.id}: unknown edge ${to.edge}`);
   // Control polygon: attached ends leave straight towards their first / last via point.
   const pts: V2[] = [];
   const toward = (p: { x: number; z: number }, q: V2, d: number): V2 => {
@@ -321,9 +514,11 @@ function buildRoad(spec: RouteRoadSpec, naturalHeight: (x: number, z: number) =>
     return [p.x + ((q[0] - p.x) / l) * d, p.z + ((q[1] - p.z) / l) * d];
   };
   if (a) pts.push([a.x, a.z], toward(a, spec.via[0], lead * 0.5), toward(a, spec.via[0], lead));
+  const viaStart = pts.length;
   pts.push(...spec.via);
   if (b) pts.push(toward(b, spec.via[spec.via.length - 1], lead), toward(b, spec.via[spec.via.length - 1], lead * 0.5), [b.x, b.z]);
-  const dense = catmullOpen(pts, 24);
+  const SUB = 24;
+  const dense = catmullOpen(pts, SUB);
 
   // Arc-length resample.
   const cum = [0];
@@ -332,6 +527,8 @@ function buildRoad(spec: RouteRoadSpec, naturalHeight: (x: number, z: number) =>
   const count = Math.round(raw / ROAD_STEP) + 1;
   const length = (count - 1) * ROAD_STEP;
   const scale = raw / length;
+  // Sample index of each via point (section cuts).
+  const marks = spec.via.map((_, k) => Math.round(cum[Math.min(cum.length - 1, (viaStart + k) * SUB)] / scale / ROAD_STEP));
   const xs = new Float32Array(count);
   const zs = new Float32Array(count);
   let j = 0;
@@ -351,17 +548,7 @@ function buildRoad(spec: RouteRoadSpec, naturalHeight: (x: number, z: number) =>
     xs[count - 1] = b.x;
     zs[count - 1] = b.z;
   }
-  const txs = new Float32Array(count);
-  const tzs = new Float32Array(count);
-  for (let i = 0; i < count; i += 1) {
-    const p = Math.max(0, i - 1);
-    const n = Math.min(count - 1, i + 1);
-    const dx = xs[n] - xs[p];
-    const dz = zs[n] - zs[p];
-    const l = Math.hypot(dx, dz) || 1;
-    txs[i] = dx / l;
-    tzs[i] = dz / l;
-  }
+  const { txs, tzs } = tangents(xs, zs, false);
 
   // Elevation: terrain, smoothed, pinned to the parents, gradient-capped.
   const minE = spec.minElevation ?? 3;
@@ -378,21 +565,23 @@ function buildRoad(spec: RouteRoadSpec, naturalHeight: (x: number, z: number) =>
     if (a) ys[i] = clamp(ys[i], a.y - cone * Math.max(0, s - 12), a.y + cone * Math.max(0, s - 12));
     if (b) ys[i] = clamp(ys[i], b.y - cone * Math.max(0, length - s - 12), b.y + cone * Math.max(0, length - s - 12));
   }
-  const rise = maxGrade * ROAD_STEP;
-  const up = Float32Array.from(ys);
-  const lo = Float32Array.from(ys);
-  for (let pass = 0; pass < 2; pass += 1) {
-    for (let i = 1; i < count; i += 1) {
-      up[i] = Math.min(up[i], up[i - 1] + rise);
-      lo[i] = Math.max(lo[i], lo[i - 1] - rise);
+  gradeCap(ys, maxGrade * ROAD_STEP, false);
+  ys = blurOpen(ys, 2);
+  if (spec.minAt) {
+    // Clearance (bridge decks): lift, then ramp the neighbours up gently.
+    let lifted = false;
+    for (let i = 0; i < count; i += 1) {
+      const m = spec.minAt(xs[i], zs[i]);
+      if (m > ys[i]) {
+        ys[i] = m;
+        lifted = true;
+      }
     }
-    for (let i = count - 2; i >= 0; i -= 1) {
-      up[i] = Math.min(up[i], up[i + 1] + rise);
-      lo[i] = Math.max(lo[i], lo[i + 1] - rise);
+    if (lifted) {
+      gradeCap(ys, maxGrade * 0.55 * ROAD_STEP, false, true);
+      ys = blurOpen(ys, 3);
     }
   }
-  for (let i = 0; i < count; i += 1) ys[i] = (up[i] + lo[i]) / 2;
-  ys = blurOpen(ys, 2);
   // The junction mouth is flat: the parent's level across its carriageway.
   for (let i = 0; i < count; i += 1) {
     const s = i * ROAD_STEP;
@@ -400,14 +589,17 @@ function buildRoad(spec: RouteRoadSpec, naturalHeight: (x: number, z: number) =>
     if (b) ys[i] += (b.y - ys[i]) * (1 - smoothstep(10, 16, length - s));
     ys[i] = Math.max(minE, ys[i]);
   }
-  return {
+  const road: RouteRoad = {
     id: spec.id,
     name: spec.name,
     style: spec.style,
-    surface: spec.style === "gravel" ? "gravel" : "asphalt",
+    surface: STYLE_SURFACE[spec.style],
     half: STYLE_HALF[spec.style],
-    from: spec.from,
-    to: spec.to,
+    from,
+    to,
+    closed: false,
+    bridges: spec.sections ? [] : findBridges(spec, xs, zs, ys, naturalHeight),
+    provisional: spec.provisional,
     count,
     length,
     xs,
@@ -416,7 +608,108 @@ function buildRoad(spec: RouteRoadSpec, naturalHeight: (x: number, z: number) =>
     txs,
     tzs,
   };
+  return { road, marks };
 }
+
+/** A closed loop road (crit circuit, courtyard): circular spline, smoothing and grade cap. */
+function buildClosedRoad(spec: RouteRoadSpec, naturalHeight: (x: number, z: number) => number): { road: RouteRoad; marks: number[] } {
+  const SUB = 24;
+  const dense = catmullOpen([...spec.via, spec.via[0], spec.via[1], spec.via[2]], SUB).slice(SUB, SUB * (spec.via.length + 1) + 1);
+  const cum = [0];
+  for (let i = 1; i < dense.length; i += 1) cum.push(cum[i - 1] + Math.hypot(dense[i][0] - dense[i - 1][0], dense[i][1] - dense[i - 1][1]));
+  const raw = cum[cum.length - 1];
+  const count = Math.max(8, Math.round(raw / ROAD_STEP));
+  const scale = raw / (count * ROAD_STEP);
+  const xs = new Float32Array(count);
+  const zs = new Float32Array(count);
+  let j = 0;
+  for (let i = 0; i < count; i += 1) {
+    const d = i * ROAD_STEP * scale;
+    while (j < cum.length - 2 && cum[j + 1] < d) j += 1;
+    const f = (d - cum[j]) / (cum[j + 1] - cum[j] || 1);
+    xs[i] = dense[j][0] + (dense[j + 1][0] - dense[j][0]) * f;
+    zs[i] = dense[j][1] + (dense[j + 1][1] - dense[j][1]) * f;
+  }
+  const { txs, tzs } = tangents(xs, zs, true);
+  const minE = spec.minElevation ?? 3;
+  let ys: Float32Array = new Float32Array(count);
+  for (let i = 0; i < count; i += 1) ys[i] = Math.max(minE, naturalHeight(xs[i], zs[i]));
+  const r = Math.max(1, Math.min(Math.floor(count / 3), Math.round((spec.smoothing ?? 100) / ROAD_STEP / 2)));
+  const circ = (v: Float32Array) => {
+    const out = new Float32Array(count);
+    for (let i = 0; i < count; i += 1) {
+      let a = 0;
+      for (let k = -r; k <= r; k += 1) a += v[(((i + k) % count) + count) % count];
+      out[i] = a / (2 * r + 1);
+    }
+    return out;
+  };
+  ys = circ(circ(circ(ys)));
+  gradeCap(ys, (spec.maxGrade ?? 0.12) * ROAD_STEP, true);
+  const road: RouteRoad = {
+    id: spec.id,
+    name: spec.name,
+    style: spec.style,
+    surface: STYLE_SURFACE[spec.style],
+    half: STYLE_HALF[spec.style],
+    closed: true,
+    bridges: findBridges(spec, xs, zs, ys, naturalHeight),
+    provisional: spec.provisional,
+    count,
+    length: count * ROAD_STEP,
+    xs,
+    zs,
+    ys,
+    txs,
+    tzs,
+  };
+  return { road, marks: [] };
+}
+
+/** Cut a chain's centreline into its sections (consecutive edges sharing their end samples). */
+function cutSections(spec: RouteRoadSpec, road: RouteRoad, marks: number[]): RouteRoad[] {
+  const secs = spec.sections!;
+  const out: RouteRoad[] = [];
+  let i0 = 0;
+  secs.forEach((sec, k) => {
+    const last = k === secs.length - 1;
+    const i1 = last ? road.count - 1 : clamp(marks[sec.to!], i0 + 8, road.count - 9);
+    const slice = (v: Float32Array) => v.slice(i0, i1 + 1);
+    const xs = slice(road.xs);
+    const zs = slice(road.zs);
+    const ys = slice(road.ys);
+    const count = i1 - i0 + 1;
+    const part: RouteRoad = {
+      id: sec.id,
+      name: sec.name ?? spec.name,
+      style: sec.style,
+      surface: STYLE_SURFACE[sec.style],
+      half: STYLE_HALF[sec.style],
+      from: k === 0 ? road.from : undefined,
+      to: last ? road.to : undefined,
+      closed: false,
+      chain: spec.id,
+      chainFrom: i0 * ROAD_STEP,
+      bridges: [],
+      provisional: sec.provisional ?? spec.provisional,
+      count,
+      length: (count - 1) * ROAD_STEP,
+      xs,
+      zs,
+      ys,
+      txs: slice(road.txs),
+      tzs: slice(road.tzs),
+    };
+    if (sec.style === "bridge-wood" || sec.style === "bridge-stone") part.bridges = [[0, part.length]];
+    else part.bridges = findBridges(spec, xs, zs, ys, naturalHeightRef!); // causeways: only where `waterAt` says (boat channels)
+    out.push(part);
+    i0 = i1;
+  });
+  return out;
+}
+
+/** Natural height used by `cutSections` (set per build). */
+let naturalHeightRef: ((x: number, z: number) => number) | null = null;
 
 /** Loop-road lookup for `buildRouteRoads` (the loop is a closed `Route`). */
 export function loopLookup(loop: Route, loopId: string): EdgeLookup {

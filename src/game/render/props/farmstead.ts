@@ -101,6 +101,28 @@ function yardGate(): Geo {
 
 // ------------------------------------------------------------ buildings
 
+/** Depth of the farmhouse's stone terrace / plinth below floor level (covers the steepest planned yards). */
+const TERRACE_DEPTH = 4.6;
+
+/**
+ * Stone terrace (top at y = 0.12, footprint w × d centred at local z = dz),
+ * battered: 0.6 m wider each side at the bottom. Coursed two-tone stone with
+ * a flagstone cap.
+ */
+function terrace(w: number, d: number, dz: number, depth: number): Geo {
+  const g = new THREE.BoxGeometry(1, 1, 1, 1, 4, 1).toNonIndexed();
+  const pos = g.attributes.position;
+  for (let i = 0; i < pos.count; i += 1) {
+    const t = 0.5 - pos.getY(i); // 0 top .. 1 bottom
+    const grow = 1 + (1.2 * t) / Math.min(w, d);
+    pos.setXYZ(i, pos.getX(i) * w * grow, 0.12 - t * (depth + 0.12), pos.getZ(i) * d * grow + dz);
+  }
+  g.computeVertexNormals();
+  const body = paintFaces(g, (_f, c) => (Math.floor(-c.y / 0.55) % 2 ? "#a99d88" : "#b9ad97"));
+  const cap = pbox(w + 0.2, 0.14, d + 0.2, "#cfc4ad", 0, 0.04, dz);
+  return merge([body, cap]);
+}
+
 function farmhouse(v: number): Geo {
   const walls = ["#f3e3c3", "#f4efe6", "#f6d7b0", "#e9dcc4"];
   const roofs: [string, string][] = [
@@ -125,9 +147,15 @@ function farmhouse(v: number): Geo {
     doorX: 0,
     seed: 4100 + v,
   };
-  const { geo } = houseGeometry(spec, 2.4);
-  // Lean-to porch with a bench.
+  const { geo } = houseGeometry(spec, TERRACE_DEPTH);
   const parts: Geo[] = [geo];
+  // Farmhouses stand where the land-use plan puts them, often on a slope
+  // ("level" placement seats the floor on the uphill side). A battered stone
+  // terrace under the house *and* the porch reads as a built-up platform on
+  // the downhill side (instead of a bare plinth with the porch on stilts) and
+  // is just a low paved step round the house on flat ground.
+  parts.push(terrace(11.4, 10.6, 0.9, TERRACE_DEPTH));
+  // Lean-to porch with a bench.
   parts.push(pbox(4.2, 0.12, 2, PAL.woodDark, -2.6, 2.6, 4.6));
   for (const x of [-4.5, -0.7]) parts.push(pbox(0.14, 2.6, 0.14, PAL.woodDark, x, 0, 5.4));
   parts.push(pbox(1.6, 0.08, 0.4, PAL.plank, -3.2, 0.45, 4.2), pbox(0.08, 0.45, 0.35, PAL.woodDark, -3.9, 0, 4.2), pbox(0.08, 0.45, 0.35, PAL.woodDark, -2.5, 0, 4.2));
@@ -183,9 +211,10 @@ function haystore(): Geo {
   roof.rotateX(-Math.PI / 2);
   roof.scale(1, 0.45, 1);
   const r = roof.toNonIndexed();
-  parts.push(paintFaces(at(r, 0, 5, 0), (f) => (Math.floor(f / 2) % 2 ? "#3f7a6a" : "#4c8b7a")));
-  // Inside of the roof (visible from below).
+  // Inside of the roof (visible from below). Cloned before `at` translates
+  // `r` in place — cloning after it lifted the underside 5 m above the roof.
   const under = r.clone();
+  parts.push(paintFaces(at(r, 0, 5, 0), (f) => (Math.floor(f / 2) % 2 ? "#3f7a6a" : "#4c8b7a")));
   const idx = under.attributes.position;
   for (let i = 0; i < idx.count; i += 3) {
     for (const a of ["position", "normal"]) {

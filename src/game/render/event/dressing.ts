@@ -5,7 +5,9 @@ import { ROAD_WIDTH, WORLD_SEED, type World } from "../../world/island";
 import { landAt } from "../../world/landscape";
 import { isOnOtherRoad } from "../../world/traffic";
 import { createAdSurface } from "../ads";
+import { billboardFootprint, createBillboardPair, type BillboardMode } from "../ads/billboard";
 import type { FrameContext, WorldSystem } from "../systems";
+import { villageFootprints } from "../structures";
 import { createRoadWritingAtlas } from "../textures";
 import { toonMaterial, toonVertexColors } from "../toon";
 import { BARRIER_LATERAL, type EventLayout } from "./layout";
@@ -293,44 +295,52 @@ export function createDressingSystem(world: World, layout: EventLayout): WorldSy
   }
 
   // --- Approach billboards ------------------------------------------------------
+  // V-shaped pairs (one board per direction of travel, the V's point towards
+  // the road); back-to-back square to the road where the V's arms don't fit.
+  // Never near another road's mouth (keeps junction sightlines clear).
+  const houses = layout.billboards.length ? villageFootprints(world) : [];
   layout.billboards.forEach((b, i) => {
     const d = wrap(b.d, L);
     const s = route.sample(d);
-    const lat = ROAD_WIDTH / 2 + 7;
-    const x = s.x - s.tz * lat * b.side;
-    const z = s.z + s.tx * lat * b.side;
-    if (isOnOtherRoad(x, z, 4, route.id) || landAt(x, z).id) return; // not on a junction arm or in a field
-    // Face oncoming riders, angled ~35° towards the road.
-    const toRoadX = s.tz * b.side;
-    const toRoadZ = -s.tx * b.side;
-    const fx = -s.tx * 0.82 + toRoadX * 0.57;
-    const fz = -s.tz * 0.82 + toRoadZ * 0.57;
-    const yaw = Math.atan2(fx, fz);
-    const ax = Math.cos(yaw);
-    const az = -Math.sin(yaw);
-    let gy = Infinity;
-    for (const k of [-2.3, 2.3]) gy = Math.min(gy, world.heightAt(x + ax * k, z + az * k));
-    const holder = new THREE.Group();
-    holder.position.set(x, gy, z);
-    holder.rotation.y = yaw;
-    const W = 6;
-    const H = 3;
-    const lift = 2.2;
-    const parts = [
-      box(0.25, lift + 1.2 + H * 0.6, 0.25, "#3b3f4c", -2.3, (lift + H * 0.6) / 2 - 0.6, -0.25),
-      box(0.25, lift + 1.2 + H * 0.6, 0.25, "#3b3f4c", 2.3, (lift + H * 0.6) / 2 - 0.6, -0.25),
-      box(W + 0.4, H + 0.4, 0.18, "#1b1530", 0, lift + H / 2, -0.1),
-      box(W + 0.6, 0.18, 0.5, "#ffd60a", 0, lift + H + 0.25, 0),
-      box(W * 0.9, 0.08, 0.7, "#3b3f4c", 0, lift - 0.25, 0.1),
+    // Unit vector from the verge towards the road on this side.
+    const rx = s.tz * b.side;
+    const rz = -s.tx * b.side;
+    const siteAt = (lat: number) => ({ x: s.x - rx * lat, z: s.z - rz * lat, tx: s.tx, tz: s.tz, rx, rz });
+    const fits = (mode: BillboardMode, site: ReturnType<typeof siteAt>) => {
+      const feet = billboardFootprint(site, mode);
+      let lo = Infinity;
+      let hi = -Infinity;
+      for (const [fx, fz] of feet) {
+        if (isOnOtherRoad(fx, fz, 4, route.id) || landAt(fx, fz).id) return false; // not on a junction arm or in a field
+        if (route.nearest(fx, fz, ROAD_WIDTH / 2 + 3)) return false; // inside of a bend: keep off the tarmac
+        if (houses.some((h) => (h.x - fx) ** 2 + (h.z - fz) ** 2 < (h.r + 1) ** 2)) return false;
+        const h = world.heightAt(fx, fz);
+        lo = Math.min(lo, h);
+        hi = Math.max(hi, h);
+      }
+      return hi - lo < 1.6;
+    };
+    const near = siteAt(ROAD_WIDTH / 2 + 7);
+    if (isOnOtherRoad(near.x, near.z, 20, route.id)) return;
+    // Closest fitting spot: a V first (stepping back from the verge), then back-to-back.
+    const candidates: [BillboardMode, number][] = [
+      ["v", 5.5],
+      ["v", 8],
+      ["v", 11],
+      ["back-to-back", 7],
+      ["back-to-back", 10],
     ];
-    const frameMesh = new THREE.Mesh(mergeGeometries(parts, false)!, staticMat);
-    frameMesh.castShadow = true;
-    holder.add(frameMesh);
-    const ad = createAdSurface({ id: `${pre}approach-billboard-${String(i + 1).padStart(2, "0")}`, format: "billboard", width: W, area: "village" });
-    ad.position.set(0, lift, 0.01);
-    holder.add(ad);
+    const pick = candidates.find(([mode, off]) => fits(mode, siteAt(ROAD_WIDTH / 2 + off)));
+    if (!pick) return;
+    const [mode, off] = pick;
+    const holder = createBillboardPair(siteAt(ROAD_WIDTH / 2 + off), {
+      id: `${pre}approach-billboard-${String(i + 1).padStart(2, "0")}`,
+      area: "village",
+      mode,
+      heightAt: world.heightAt,
+    });
     root.add(holder);
-    built.push({ mesh: holder, center: holder.position.clone(), radius: 8 });
+    built.push({ mesh: holder, center: holder.position.clone(), radius: 9 });
   });
 
   // --- Painted road writing on the climb -----------------------------------------

@@ -6,6 +6,15 @@ export type Vec2 = [number, number];
 /** Rolling resistance on gravel relative to asphalt (Crr ≈ 0.010 vs 0.004). */
 export const GRAVEL_ROLLING = 2.5;
 
+/**
+ * Surface codes stored per route sample (`Route.surfaces`) and their rolling
+ * resistance relative to smooth asphalt.
+ */
+export const SURFACE_CODES = { asphalt: 0, gravel: 1, cobble: 2, strade: 3, towpath: 4, wood: 5 } as const;
+export const SURFACE_ROLLING: readonly number[] = [1, GRAVEL_ROLLING, 1.6, 2.0, 1.8, 1.15];
+/** Loose surfaces (count towards `gravelShare`). */
+const LOOSE = [false, true, false, true, true, false];
+
 export type RouteSample = {
   x: number;
   y: number;
@@ -204,7 +213,7 @@ export class Route {
   /** The "other way round" of a course. */
   reverse = false;
   /**
-   * Riding surface per sample (0 = asphalt, 1 = gravel); empty = all asphalt.
+   * Riding surface per sample (`SURFACE_CODES`: 0 = asphalt, 1 = gravel, 2 = cobbles…); empty = all asphalt.
    * Set by the route registry from the road graph's edges.
    */
   surfaces: Uint8Array = new Uint8Array(0);
@@ -309,7 +318,7 @@ export class Route {
     return this.elevations[i] + (this.elevations[n] - this.elevations[i]) * f;
   }
 
-  /** Surface at `distance` (0 = asphalt, 1 = gravel). */
+  /** Surface code at `distance` (`SURFACE_CODES`; 0 = asphalt). */
   surfaceAt(distance: number): number {
     if (!this.surfaces.length) return 0;
     const i = Math.floor(wrap(distance, this.length) / this.step) % this.count;
@@ -325,14 +334,14 @@ export class Route {
 
   /** Rolling-resistance multiplier at `distance` (packed gravel ≈ 2.5× smooth asphalt). */
   rollingAt(distance: number): number {
-    return this.surfaceAt(distance) ? GRAVEL_ROLLING : 1;
+    return SURFACE_ROLLING[this.surfaceAt(distance)] ?? 1;
   }
 
-  /** Fraction of the lap on gravel (0..1). */
+  /** Fraction of the lap on loose surfaces — gravel, strade bianche, towpath (0..1). */
   get gravelShare(): number {
     if (!this.surfaces.length) return 0;
     let n = 0;
-    for (let i = 0; i < this.surfaces.length; i += 1) n += this.surfaces[i];
+    for (let i = 0; i < this.surfaces.length; i += 1) n += LOOSE[this.surfaces[i]] ? 1 : 0;
     return n / this.surfaces.length;
   }
 

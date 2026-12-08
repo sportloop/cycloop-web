@@ -349,6 +349,9 @@ function landOk(x: number, z: number, roads = true): 0 | 1 | 2 {
   return 2;
 }
 
+/** Fields (not yards) stay this far inland of the shore (m). */
+const FIELD_COAST_BUFFER = 40;
+
 // Coarse occupancy so estates never overlap (8 m cells).
 const OCC = 8;
 const occupied = new Map<number, number>();
@@ -751,9 +754,23 @@ function buildPlan(): LandscapePlan {
     }
 
     // Validate → parcels. Shrink fields at the back before giving up on them.
+    // Fields also keep a shore buffer (corners and edge samples), so no crop
+    // runs onto the beach / dunes or leaves a sliver along the coast.
+    const coastOk = (r: { a0: number; a1: number; o0: number; o1: number }) => {
+      const na = Math.max(1, Math.ceil((r.a1 - r.a0) / 12));
+      const no = Math.max(1, Math.ceil((r.o1 - r.o0) / 12));
+      for (let i = 0; i <= na; i += 1)
+        for (let j = 0; j <= no; j += 1) {
+          if (i > 0 && i < na && j > 0 && j < no) continue;
+          const [x, z] = frame.point(r.a0 + ((r.a1 - r.a0) * i) / na, r.o0 + ((r.o1 - r.o0) * j) / no);
+          if (coastDistance(x, z) < FIELD_COAST_BUFFER || naturalHeight(x, z) < SEA_LEVEL + 4.5) return false;
+        }
+      return true;
+    };
+    const fieldValid = (r: Rect) => rectValid(r) && (r.kind === "yard" || coastOk(r));
     const keep: Rect[] = [];
     for (const r of rects) {
-      if (rectValid(r)) {
+      if (fieldValid(r)) {
         keep.push(r);
         continue;
       }
@@ -761,7 +778,7 @@ function buildPlan(): LandscapePlan {
       let o1 = r.o1;
       while (o1 - r.o0 > 30) {
         o1 -= 10;
-        if (rectValid({ ...r, o1 })) {
+        if (fieldValid({ ...r, o1 })) {
           keep.push({ ...r, o1 });
           break;
         }

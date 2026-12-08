@@ -1,6 +1,7 @@
 import { smoothstep } from "../core/math";
 import type { Route } from "../core/route";
 import type { RouteRoad, SurfaceKind } from "./routeRoads";
+import { regionAt, type RegionId } from "./regions";
 import type { CorridorPath, TrafficNetwork } from "./traffic";
 
 /**
@@ -49,9 +50,37 @@ const KERB_W = 0.22;
 const FILLET_R = 4.5;
 
 export type V3 = [number, number, number];
-export type Tint = "asphalt" | "tyre" | "highway" | "highwayTyre" | "median" | "dirt" | "rut" | "crown";
+export type Tint =
+  | "asphalt"
+  | "tyre"
+  | "highway"
+  | "highwayTyre"
+  | "median"
+  | "dirt"
+  | "rut"
+  | "crown"
+  | "cobble"
+  | "cobbleWorn"
+  | "strade"
+  | "stradeRut"
+  | "towpath"
+  | "towpathRut"
+  | "plank"
+  | "plankWorn";
 export type PaintColour = "white" | "yellow";
-export type EdgeKind = "route" | "highway" | "ramp" | "road" | "lane" | "gravel";
+export type EdgeKind =
+  | "route"
+  | "highway"
+  | "ramp"
+  | "road"
+  | "lane"
+  | "gravel"
+  | "cobble"
+  | "strade"
+  | "towpath"
+  | "causeway"
+  | "bridge-wood"
+  | "bridge-stone";
 
 export type Centreline = {
   closed: boolean;
@@ -110,6 +139,67 @@ export const EDGE_STYLES: Record<EdgeKind, EdgeStyle> = {
     edgeLine: { inset: 0, width: 0 },
     shoulder: { width: 0.7, top: -0.02, drop: -0.3 },
   },
+  /** Setts: a cobbled lane (pattern drawn by the renderer), worn smooth down the wheel lines. */
+  cobble: {
+    half: 3.5,
+    tint: "cobble",
+    bands: [
+      [-2.2, -1.4, "cobbleWorn"],
+      [1.4, 2.2, "cobbleWorn"],
+    ],
+    centreLines: [],
+    edgeLine: { inset: 0, width: 0 },
+    shoulder: { width: 0.9, top: -0.01, drop: -0.4 },
+  },
+  /** Strade bianche: white limestone gravel, two pale-grey ruts and a faint crown. */
+  strade: {
+    half: 3.2,
+    tint: "strade",
+    bands: [
+      [-2.3, -1.35, "stradeRut"],
+      [1.35, 2.3, "stradeRut"],
+    ],
+    centreLines: [],
+    edgeLine: { inset: 0, width: 0 },
+    shoulder: { width: 0.8, top: -0.02, drop: -0.3 },
+  },
+  /** Canal towpath: narrow packed gravel with a worn centre line. */
+  towpath: {
+    half: 2.2,
+    tint: "towpath",
+    bands: [[-0.7, 0.7, "towpathRut"]],
+    centreLines: [],
+    edgeLine: { inset: 0, width: 0 },
+    shoulder: { width: 0.5, top: -0.02, drop: -0.25 },
+  },
+  /** The causeway: a full road on a stone-faced embankment (the embankment is graded terrain + render/bridges.ts). */
+  get causeway() {
+    return EDGE_STYLES.route;
+  },
+  /** Timber deck: planks across the road (pattern drawn by the renderer). */
+  "bridge-wood": {
+    half: 3.5,
+    tint: "plank",
+    bands: [
+      [-2.3, -1.5, "plankWorn"],
+      [1.5, 2.3, "plankWorn"],
+    ],
+    centreLines: [],
+    edgeLine: { inset: 0, width: 0 },
+    shoulder: { width: 0, top: 0, drop: 0 },
+  },
+  /** Stone bridge: a cobbled deck between parapets. */
+  "bridge-stone": {
+    half: 4,
+    tint: "cobble",
+    bands: [
+      [-2.5, -1.6, "cobbleWorn"],
+      [1.6, 2.5, "cobbleWorn"],
+    ],
+    centreLines: [],
+    edgeLine: { inset: 0, width: 0 },
+    shoulder: { width: 0, top: 0, drop: 0 },
+  },
   route: {
     half: 4,
     tint: "asphalt",
@@ -153,6 +243,16 @@ export type RoadEdge = {
   closed: boolean;
   /** Riding surface (rolling resistance, look). */
   surface: SurfaceKind;
+  /** Spans (edge distance) carried on a deck over water: no terrain grading under them. */
+  bridges: [number, number][];
+  /** Region the edge belongs to (by its midpoint). */
+  region: RegionId;
+  /** Display name. */
+  name: string;
+  /** Chain (multi-section road) the edge belongs to. */
+  chain?: string;
+  /** Temporary connection, to be replaced in a later round. */
+  provisional?: boolean;
 };
 
 type NodeRowKind = "taper" | "flush" | "gore";
@@ -231,6 +331,14 @@ export type RoadNetwork = {
   nodes: GoreNode[];
   tees: TeeNode[];
   edge(id: string): RoadEdge | undefined;
+  /** Section edge ids of each chained road (in order). */
+  chains: Map<string, string[]>;
+  /**
+   * Nearest spot on an edge — or on a chain's sections — to (x, z): the edge
+   * id, its distance there and the gap (m). For route definitions that name
+   * junctions by place rather than by distance.
+   */
+  locate(edgeOrChain: string, x: number, z: number): { edge: string; s: number; d: number };
   /** Terrain must stay below this under/around junction surfaces (Infinity elsewhere). */
   groundCap(x: number, z: number): number;
 };
@@ -344,6 +452,9 @@ export function buildRoadNetwork(loopRoad: Route, traffic: TrafficNetwork, pathS
   const edges: RoadEdge[] = [
     {
       id: LOOP_ROAD,
+      name: "Island loop road",
+      region: "cycloop",
+      bridges: [],
       kind: "route",
       closed: false,
       surface: "asphalt",
@@ -360,17 +471,53 @@ export function buildRoadNetwork(loopRoad: Route, traffic: TrafficNetwork, pathS
         tzs: route.tzs,
       },
     },
-    { id: traffic.highway.id, kind: "highway", closed: false, surface: "asphalt", style: EDGE_STYLES.highway, line: corridorLine(traffic.highway, pathStep) },
-    ...traffic.ramps.map((r) => ({ id: r.id, kind: "ramp" as const, closed: true, surface: "asphalt" as const, style: EDGE_STYLES.ramp, line: corridorLine(r, pathStep) })),
+    {
+      id: traffic.highway.id,
+      name: "Carriageway",
+      region: "cycloop" as const,
+      bridges: [],
+      kind: "highway",
+      closed: false,
+      surface: "asphalt",
+      style: EDGE_STYLES.highway,
+      line: corridorLine(traffic.highway, pathStep),
+    },
+    ...traffic.ramps.map((r) => ({
+      id: r.id,
+      name: "Slip road",
+      region: "cycloop" as const,
+      bridges: [],
+      kind: "ramp" as const,
+      closed: true,
+      surface: "asphalt" as const,
+      style: EDGE_STYLES.ramp,
+      line: corridorLine(r, pathStep),
+    })),
     ...routeRoads.map((r): RoadEdge => {
       const kind: EdgeKind = r.style === "route" ? "road" : r.style;
+      const m = Math.floor(r.count / 2);
       return {
         id: r.id,
+        name: r.name,
+        region: regionAt(r.xs[m], r.zs[m])?.id ?? "cycloop",
+        bridges: r.bridges,
+        chain: r.chain,
+        provisional: r.provisional,
         kind,
         closed: false,
         surface: r.surface,
         style: EDGE_STYLES[kind],
-        line: { closed: false, count: r.count, step: pathStep, length: r.length, xs: r.xs, zs: r.zs, ys: r.ys, txs: r.txs, tzs: r.tzs },
+        line: {
+          closed: r.closed,
+          count: r.count,
+          step: pathStep,
+          length: r.closed ? r.count * pathStep : r.length,
+          xs: r.xs,
+          zs: r.zs,
+          ys: r.ys,
+          txs: r.txs,
+          tzs: r.tzs,
+        },
       };
     }),
   ];
@@ -404,7 +551,26 @@ export function buildRoadNetwork(loopRoad: Route, traffic: TrafficNetwork, pathS
   }
   const nodeCap = makeGroundCap(nodes);
   const teeCap = makeTeeCap(tees);
-  return { edges, nodes, tees, edge: (id) => byId.get(id), groundCap: (x, z) => Math.min(nodeCap(x, z), teeCap(x, z)) };
+  const chains = new Map<string, string[]>();
+  for (const r of routeRoads) {
+    if (!r.chain) continue;
+    const c = chains.get(r.chain);
+    if (c) c.push(r.id);
+    else chains.set(r.chain, [r.id]);
+  }
+  const locate = (id: string, x: number, z: number) => {
+    let best = { edge: id, s: 0, d: Infinity };
+    for (const eid of chains.get(id) ?? [id]) {
+      const e = byId.get(eid);
+      if (!e) continue;
+      const i = nearestSample(e.line, x, z);
+      const d = Math.hypot(e.line.xs[i] - x, e.line.zs[i] - z);
+      if (d < best.d) best = { edge: eid, s: i * e.line.step, d };
+    }
+    if (!Number.isFinite(best.d)) throw new Error(`No road "${id}"`);
+    return best;
+  };
+  return { edges, nodes, tees, chains, locate, edge: (id) => byId.get(id), groundCap: (x, z) => Math.min(nodeCap(x, z), teeCap(x, z)) };
 }
 
 /** Signed lateral offset of (x, z) from a centreline near sample `i` (+ = right), and its fractional index. */
@@ -459,17 +625,52 @@ function buildTee(parent: RoadEdge, branch: RoadEdge, attach: "start" | "end", s
 }
 
 /** Keep the terrain just under junction mouths (a flat bed, then a cut slope). */
+/** Uniform grid of item indices by bounding box (ground-cap lookups). */
+class CapGrid {
+  private cells = new Map<number, number[]>();
+  private static readonly SIZE = 128;
+  constructor(boxes: { minX: number; maxX: number; minZ: number; maxZ: number }[]) {
+    const S = CapGrid.SIZE;
+    boxes.forEach((b, k) => {
+      if (!(b.minX <= b.maxX && b.minZ <= b.maxZ)) return;
+      for (let i = Math.floor(b.minX / S); i <= Math.floor(b.maxX / S); i += 1)
+        for (let j = Math.floor(b.minZ / S); j <= Math.floor(b.maxZ / S); j += 1) {
+          const key = CapGrid.key(i, j);
+          const l = this.cells.get(key);
+          if (l) l.push(k);
+          else this.cells.set(key, [k]);
+        }
+    });
+  }
+  private static key(i: number, j: number) {
+    return (i + 1024) * 2048 + (j + 1024);
+  }
+  at(x: number, z: number) {
+    return this.cells.get(CapGrid.key(Math.floor(x / CapGrid.SIZE), Math.floor(z / CapGrid.SIZE)));
+  }
+}
+
 function makeTeeCap(tees: TeeNode[]) {
   const caps = tees.map((t) => {
     const P = t.parent.line;
     const f = frameAt(P, t.sParent / P.step);
     return { x: t.mx, z: t.mz, y: f.y - ROAD_LIFT, r: t.branch.style.half + t.radius + 4 };
   });
+  // Bucket the caps on a coarse grid: a lookup only visits the few near it
+  // (min over the same candidates — bit-identical to scanning them all).
+  const grid = new CapGrid(caps.map((c) => ({ minX: c.x - c.r - 30, maxX: c.x + c.r + 30, minZ: c.z - c.r - 30, maxZ: c.z + c.r + 30 })));
   return (x: number, z: number) => {
     let cap = Infinity;
-    for (const c of caps) {
-      const d = Math.hypot(x - c.x, z - c.z);
-      if (d > c.r + 30) continue;
+    const list = grid.at(x, z);
+    if (!list) return cap;
+    for (let q = 0; q < list.length; q++) {
+      const c = caps[list[q]];
+      const dx = x - c.x;
+      const dz = z - c.z;
+      const R = c.r + 30;
+      if (dx > R || dx < -R || dz > R || dz < -R) continue;
+      const d = Math.sqrt(dx * dx + dz * dz);
+      if (d > R) continue;
       cap = Math.min(cap, c.y - 0.4 + Math.max(0, d - c.r) * 0.45);
     }
     return cap;
@@ -630,9 +831,13 @@ function makeGroundCap(nodes: GoreNode[]) {
     }
     return { n, minX, maxX, minZ, maxZ };
   });
+  const grid = new CapGrid(boxes);
   return (x: number, z: number) => {
     let cap = Infinity;
-    for (const b of boxes) {
+    const list = grid.at(x, z);
+    if (!list) return cap;
+    for (let q = 0; q < list.length; q++) {
+      const b = boxes[list[q]];
       if (x < b.minX || x > b.maxX || z < b.minZ || z > b.maxZ) continue;
       const P = b.n.parent.line;
       for (const r of b.n.rows) {

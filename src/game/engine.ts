@@ -252,6 +252,7 @@ export class GameEngine {
     this.startDistance = this.session.local.state.distance;
     this.elapsed = 0;
     this.ascent = 0;
+    this.lastElevation = null;
     this.renderer.setCameraMode("chase");
     this.renderer.rig.snap();
     this.trainer.invalidate();
@@ -468,7 +469,9 @@ export class GameEngine {
     const elevation = route.elevationAt(pos);
     if (riding) {
       if (state.speed > 0.3 || state.power > 0) this.elapsed += dt * 1000;
-      if (this.lastElevation !== null && elevation > this.lastElevation) this.ascent += elevation - this.lastElevation;
+      // A frame can't honestly climb metres: bigger jumps are teleports (dev `at=`, route switches).
+      const rise = this.lastElevation === null ? 0 : elevation - this.lastElevation;
+      if (rise > 0 && rise < 2) this.ascent += rise;
       this.recorder.record({
         timestamp: now,
         distance: state.distance - this.startDistance,

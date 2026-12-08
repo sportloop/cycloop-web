@@ -2,6 +2,7 @@ import { createAtmosphereSystems } from "./atmosphere";
 import { createEventSystems } from "./event";
 import { createFaunaSystems } from "./fauna";
 import { createFloraSystems } from "./flora/systems";
+import { createMainlandSystem } from "./mainlandScene";
 import { createNightSystems } from "./night";
 import { createPropSystems } from "./props";
 import { createRaceFxSystems } from "./race";
@@ -12,6 +13,7 @@ import { createTrafficSystems } from "./traffic";
 export const SYSTEM_FACTORIES: SystemFactory[] = [
   ...createAtmosphereSystems(),
   ...createFloraSystems(),
+  createMainlandSystem,
   ...createPropSystems(),
   ...createTrafficSystems(),
   ...createFaunaSystems(),

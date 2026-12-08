@@ -221,32 +221,63 @@ export function createStreetLightSystem(init: SystemInit): WorldSystem {
   });
   lit.forEach((m) => applyNightLight(m));
 
-  // Lamp heads (world) + per-lamp switch-on threshold.
-  const sources = lampSources(init);
-  const n = sources.length;
-  const head = new Float32Array(n * 3);
-  const range = new Float32Array(n);
-  const power = new Float32Array(n);
-  const threshold = new Float32Array(n);
-  sources.forEach((p, i) => {
-    const h = LAMP_HEADS[p.id];
-    const s = Math.sin(p.yaw);
-    const c = Math.cos(p.yaw);
-    head[i * 3] = p.x + h.x * c + h.z * s;
-    head[i * 3 + 1] = p.y + h.y;
-    head[i * 3 + 2] = p.z - h.x * s + h.z * c;
-    range[i] = h.range;
-    power[i] = h.intensity;
-    threshold[i] = ON_FROM + 0.02 + ((((i * 0.618034) % 1) + 1) % 1) * 0.16;
-  });
-
-  const halos = createHaloBatch(Math.max(1, n), "night-lamp-halos", 420, 1.2);
-  for (let i = 0; i < n; i += 1) {
-    halos.center.setXYZ(i, head[i * 3], head[i * 3 + 1], head[i * 3 + 2]);
-    halos.size.setXY(i, 1.1, 0.6);
-  }
-  halos.geometry.instanceCount = n;
-  root.add(halos.mesh);
+  // Lamp heads (world) + per-lamp switch-on threshold. Baked props' lamps
+  // first, then lamps published later by lazily built scenery kits
+  // (`scene.userData.kitLamps`, see mainlandScene.ts) — re-read on change.
+  const baseSources = lampSources(init);
+  let n = 0;
+  let head = new Float32Array(0);
+  let range = new Float32Array(0);
+  let power = new Float32Array(0);
+  let threshold = new Float32Array(0);
+  let halos: ReturnType<typeof createHaloBatch> | null = null;
+  let kitVersion = -1;
+  const kitRegistry = () => init.scene.userData.kitLamps as { version: number; lamps: { head: { x: number; y: number; z: number }; range: number; intensity: number }[] } | undefined;
+  const rebuildLamps = () => {
+    const kit = kitRegistry()?.lamps ?? [];
+    n = baseSources.length + kit.length;
+    head = new Float32Array(n * 3);
+    range = new Float32Array(n);
+    power = new Float32Array(n);
+    threshold = new Float32Array(n);
+    baseSources.forEach((p, i) => {
+      const h = LAMP_HEADS[p.id];
+      const s = Math.sin(p.yaw);
+      const c = Math.cos(p.yaw);
+      head[i * 3] = p.x + h.x * c + h.z * s;
+      head[i * 3 + 1] = p.y + h.y;
+      head[i * 3 + 2] = p.z - h.x * s + h.z * c;
+      range[i] = h.range;
+      power[i] = h.intensity;
+    });
+    kit.forEach((l, k) => {
+      const i = baseSources.length + k;
+      head[i * 3] = l.head.x;
+      head[i * 3 + 1] = l.head.y;
+      head[i * 3 + 2] = l.head.z;
+      range[i] = l.range;
+      power[i] = l.intensity;
+    });
+    for (let i = 0; i < n; i += 1) threshold[i] = ON_FROM + 0.02 + ((((i * 0.618034) % 1) + 1) % 1) * 0.16;
+    if (!halos || halos.center.count < n) {
+      if (halos) {
+        root.remove(halos.mesh);
+        halos.geometry.dispose();
+        halos.material.dispose();
+      }
+      halos = createHaloBatch(Math.max(1, n), "night-lamp-halos", 420, 1.2);
+      root.add(halos.mesh);
+    }
+    for (let i = 0; i < n; i += 1) {
+      halos.center.setXYZ(i, head[i * 3], head[i * 3 + 1], head[i * 3 + 2]);
+      halos.size.setXY(i, 1.1, 0.6);
+    }
+    halos.center.needsUpdate = true;
+    halos.size.needsUpdate = true;
+    halos.geometry.instanceCount = n;
+  };
+  rebuildLamps();
+  kitVersion = kitRegistry()?.version ?? -1;
 
   const windows = buildWindows(init);
   if (windows) root.add(windows.mesh);
@@ -265,6 +296,12 @@ export function createStreetLightSystem(init: SystemInit): WorldSystem {
     update(ctx: FrameContext) {
       const night = 1 - ctx.env.daylight;
       const on = night > ON_FROM;
+      const kv = kitRegistry()?.version ?? -1;
+      if (kv !== kitVersion) {
+        kitVersion = kv;
+        rebuildLamps();
+      }
+      const halo = halos!;
       root.visible = on;
       if (!on) {
         if (wasOn) {
@@ -282,10 +319,10 @@ export function createStreetLightSystem(init: SystemInit): WorldSystem {
       const hk = 0.22 + 0.7 * haze;
       for (let i = 0; i < n; i += 1) {
         const a = ramp(night, threshold[i], threshold[i] + 0.1) * hk;
-        halos.color.setXYZ(i, WARM.r * a, WARM.g * a, WARM.b * a);
+        halo.color.setXYZ(i, WARM.r * a, WARM.g * a, WARM.b * a);
       }
-      halos.color.needsUpdate = true;
-      halos.material.uniforms.uScale.value = 1 + haze * 0.9;
+      halo.color.needsUpdate = true;
+      halo.material.uniforms.uScale.value = 1 + haze * 0.9;
       if (windows) windows.material.uniforms.uNight.value = night;
 
       // Light field: the lamps nearest the camera. Every pool is a fixed world
@@ -336,8 +373,8 @@ export function createStreetLightSystem(init: SystemInit): WorldSystem {
       lampLights.end();
     },
     dispose() {
-      halos.geometry.dispose();
-      halos.material.dispose();
+      halos?.geometry.dispose();
+      halos?.material.dispose();
       if (windows) {
         windows.mesh.geometry.dispose();
         windows.material.dispose();

@@ -47,6 +47,11 @@ export type Puff = [x: number, y: number, z: number, r: number, detail: number, 
 export type TreeGeometry = {
   /** Full-detail model (≈ 0.7–1.4k tris). */
   hi: Geo;
+  /**
+   * Mid-distance model (≈ 150–350 tris): the same puffs / limbs at lower
+   * tessellation, so the hand-over from `hi` is a change of facets, not of shape.
+   */
+  mid?: Geo;
   /** Distant impostor matching the silhouette (≈ 60–120 tris). */
   lo: Geo;
   /** Height where the canopy starts (sway is baked from here up). */
@@ -61,7 +66,21 @@ type Palette = { dark: string; light: string; rim: string; bark: [string, string
  * Gnarled trunk: a bent main stem plus branch stubs reaching into the puffs.
  * `segs` are [from, to, rFrom, rTo]. Faceted so bark reads chunky.
  */
-function gnarledTrunk(segs: [THREE.Vector3, THREE.Vector3, number, number][], bark: [string, string], top: number) {
+type Seg = [THREE.Vector3, THREE.Vector3, number, number];
+
+/** Trunk + limbs of a puffy tree: full detail, and a plain low-poly copy for the mid LOD. */
+type Trunk = { hi: Geo[]; mid: Geo[] };
+
+function gnarledTrunk(segs: Seg[], bark: [string, string], top: number): Trunk {
+  return { hi: gnarledParts(segs, bark, top), mid: plainLimbs(segs, bark, top) };
+}
+
+/** Mid-LOD limbs: 5-sided, no bark jitter; twigs thinner than `minR` are dropped. */
+function plainLimbs(segs: Seg[], bark: [string, string], top: number, minR = 0.12): Geo[] {
+  return segs.filter(([, , ra]) => ra >= minR).map(([a, b, ra, rb]) => paintGradient(limb(a, b, ra, rb, 5, true), bark[0], bark[1], 0, top));
+}
+
+function gnarledParts(segs: Seg[], bark: [string, string], top: number) {
   const parts: Geo[] = [];
   for (const [a, b, ra, rb] of segs) {
     const g = limb(a, b, ra, rb, 6);
@@ -98,15 +117,52 @@ function canopy(puffs: Puff[], pal: Palette, y0: number, y1: number, seed: numbe
   return parts;
 }
 
-/** Impostor: detail-0 blobs for the biggest puffs + a 5-sided trunk. */
+/** Mid LOD canopy: every puff one tessellation level down; accents as a few octahedra. */
+function midCanopy(puffs: Puff[], pal: Palette, y0: number, y1: number, seed: number) {
+  const parts: Geo[] = [];
+  const biggest = Math.max(...puffs.map((p) => p[3]));
+  puffs.forEach(([x, y, z, r, d, squash = 0.86], i) => {
+    // Keep the dominant puff round (it carries the silhouette), the rest go low-poly.
+    const detail = r >= biggest * 0.99 ? Math.max(1, d - 1) : Math.max(0, d - 1);
+    const g = at(blob(r * 1.03, detail, seed + i * 7, 0.11, [1, squash, 1], -r * 0.42 * squash), x, y, z);
+    parts.push(paintCanopy(g, pal.dark, pal.light, y0, y1, pal.rim));
+  });
+  if (pal.accent) {
+    const rnd = seeded(seed + 5);
+    const size = (pal.accentSize ?? 0.13) * 1.5;
+    const n = Math.ceil((pal.accentCount ?? 14) / 2);
+    for (let k = 0; k < n; k += 1) {
+      const [x, y, z, r] = puffs[k % puffs.length];
+      const a = rnd() * Math.PI * 2;
+      const el = 0.1 + rnd() * 1.1;
+      const p = v3(Math.cos(a) * Math.cos(el), Math.sin(el) * 0.8, Math.sin(a) * Math.cos(el)).multiplyScalar(r * 1.04).add(v3(x, y, z));
+      parts.push(paint(at(new THREE.OctahedronGeometry(size, 0), p.x, p.y, p.z), pal.accent[k % pal.accent.length]));
+    }
+  }
+  return parts;
+}
+
+/**
+ * Impostor: detail-0 blobs for the biggest puffs and a 5-sided trunk that
+ * runs up *into* the crown over it (the off-axis blobs overlap that one), so
+ * no crown ever hovers above a bare pole.
+ */
 function impostor(puffs: Puff[], pal: Palette, trunkTop: number, trunkR: number, y0: number, y1: number) {
   const parts: Geo[] = [];
   const big = [...puffs].sort((a, b) => b[3] - a[3]).slice(0, 3);
+  // Underside (flattened bottom) of each crown blob, and whether it sits over the trunk.
+  const crowns = big.map(([x, y, z, r, , squash = 0.86]) => {
+    const rr = r * 1.08;
+    return { x, y, z, rr, bottom: y - rr * 0.4 * squash, overAxis: Math.hypot(x, z) < rr * 0.55 };
+  });
   big.forEach(([x, y, z, r, , squash = 0.86], i) => {
     const g = at(blob(r * 1.08, 0, 900 + i, 0.08, [1, squash, 1], -r * 0.4 * squash), x, y, z);
     parts.push(paintCanopy(g, pal.dark, pal.light, y0, y1, pal.rim));
   });
-  parts.push(paint(limb(v3(0, -0.2, 0), v3(0, trunkTop, 0), trunkR, trunkR * 0.6, 5, true), pal.bark[0]));
+  const axis = crowns.filter((c) => c.overAxis);
+  const reach = (axis.length ? axis : crowns).reduce((m, c) => Math.min(m, c.bottom + Math.min(0.6, c.rr * 0.35)), Infinity);
+  const top = Math.max(trunkTop, reach);
+  parts.push(paint(limb(v3(0, -0.2, 0), v3(0, top, 0), trunkR, trunkR * 0.6, 5, true), pal.bark[0]));
   return mergeParts(parts);
 }
 
@@ -143,15 +199,16 @@ function broadleafTrunk(bark: [string, string]) {
   );
 }
 
-function puffyTree(puffs: Puff[], pal: Palette, trunk: Geo[], seed: number, trunkTop: number, trunkR: number): TreeGeometry {
+function puffyTree(puffs: Puff[], pal: Palette, trunk: Trunk, seed: number, trunkTop: number, trunkR: number): TreeGeometry {
   let y0 = Infinity;
   let y1 = -Infinity;
   for (const [, y, , r] of puffs) {
     y0 = Math.min(y0, y - r * 0.5);
     y1 = Math.max(y1, y + r);
   }
-  const hi = mergeParts([...trunk, ...canopy(puffs, pal, y0, y1, seed)]);
-  return { hi, lo: impostor(puffs, pal, trunkTop, trunkR, y0, y1), canopyBase: y0 - 0.6, height: y1 };
+  const hi = mergeParts([...trunk.hi, ...canopy(puffs, pal, y0, y1, seed)]);
+  const mid = mergeParts([...trunk.mid, ...midCanopy(puffs, pal, y0, y1, seed)]);
+  return { hi, mid, lo: impostor(puffs, pal, trunkTop, trunkR, y0, y1), canopyBase: y0 - 0.6, height: y1 };
 }
 
 /** Big puffy cumulus broadleaf (≈ 6.5 m wide, 7.4 m tall). */
@@ -255,6 +312,7 @@ export function fruitTree(): TreeGeometry {
 /** Silver birch — slender white trunk with black bands, light golden-green puffs (≈ 3.5 m wide, 9 m tall). */
 export function birchTree(golden = false): TreeGeometry {
   const parts: Geo[] = [];
+  const mid: Geo[] = [];
   const pts = [v3(0, -0.2, 0), v3(0.15, 2.5, 0.05), v3(-0.05, 5, 0.1), v3(0.12, 7.6, 0)];
   for (let i = 0; i < pts.length - 1; i += 1) {
     const g = faceted(limb(pts[i], pts[i + 1], 0.2 - i * 0.04, 0.16 - i * 0.04, 6));
@@ -264,6 +322,7 @@ export function birchTree(golden = false): TreeGeometry {
         return band > 0.72 ? "#2b2730" : c.y < 0.4 ? "#b9b1a4" : "#f2efe6";
       })
     );
+    mid.push(paint(limb(pts[i], pts[i + 1], 0.2 - i * 0.04, 0.16 - i * 0.04, 4, true), i === 0 ? "#d8d2c6" : "#f2efe6"));
   }
   parts.push(paint(limb(v3(0.05, 3.6, 0.05), v3(0.9, 5.0, 0.3), 0.07, 0.03, 4), "#e8e4da"));
   parts.push(paint(limb(v3(0, 4.4, 0.05), v3(-0.8, 5.6, -0.3), 0.06, 0.03, 4), "#e8e4da"));
@@ -277,7 +336,7 @@ export function birchTree(golden = false): TreeGeometry {
     [0.1, 7.8, 0.05, 0.95, 1, 1.1],
     [-0.2, 4.6, 0.75, 0.8, 1, 1.0],
   ];
-  return puffyTree(puffs, pal, parts, golden ? 97 : 91, 5, 0.18);
+  return puffyTree(puffs, pal, { hi: parts, mid }, golden ? 97 : 91, 5, 0.18);
 }
 
 // ---------------------------------------------------------------------------
@@ -394,12 +453,30 @@ export function cypressGeometry(): Geo {
   return mergeParts(parts);
 }
 
+/** Cypress with a matching impostor: the same flame profile as a 6-sided lathe, foliage down to ~1 m. */
+export function cypressTree(): TreeGeometry {
+  const hi = cypressGeometry();
+  const profile = [
+    [0.0, 0.8],
+    [0.95, 1.5],
+    [1.18, 3.4],
+    [1.0, 5.6],
+    [0.62, 7.5],
+    [0.2, 8.7],
+    [0.0, 9.05],
+  ].map(([r, y]) => new THREE.Vector2(r, y));
+  const lathe = new THREE.LatheGeometry(profile, 6);
+  lathe.deleteAttribute("uv");
+  const crown = paintCanopy(lathe.toNonIndexed(), "#1f5230", "#5f9e48", 1, 9, "#86bf55");
+  const lo = mergeParts([paint(limb(v3(0, -0.2, 0), v3(0, 1.2, 0), 0.22, 0.16, 5, true), "#4a3020"), crown]);
+  return { hi, lo, canopyBase: 1, height: 9.2 };
+}
+
 // ---------------------------------------------------------------------------
 // Palm — leaning ringed trunk, coconuts, arched V-folded fronds (≈ 7.5 m)
 // ---------------------------------------------------------------------------
 
-function frond(length: number, seed: number): Geo {
-  const rows = 7;
+function frond(length: number, seed: number, rows = 7): Geo {
   const verts: number[] = [];
   const colors: number[] = [];
   const mid = new THREE.Color("#7cc94c");
@@ -429,13 +506,52 @@ function frond(length: number, seed: number): Geo {
   return doubleSided(g.toNonIndexed());
 }
 
-export function palmGeometry(): Geo {
-  const parts: Geo[] = [];
+function palmSpine(): THREE.Vector3[] {
   const pts: THREE.Vector3[] = [];
   for (let i = 0; i <= 7; i += 1) {
     const t = i / 7;
     pts.push(v3(1.3 * t * t, -0.2 + t * 7.6, 0.15 * Math.sin(t * 3)));
   }
+  return pts;
+}
+
+/** Palm with a low-poly mid model (fewer, coarser fronds) and an umbrella impostor. */
+export function palmTree(): TreeGeometry {
+  const pts = palmSpine();
+  const top = pts[7];
+  const mid: Geo[] = [];
+  for (const [i, j] of [
+    [0, 2],
+    [2, 4],
+    [4, 6],
+    [6, 7],
+  ]) {
+    mid.push(paint(limb(pts[i], pts[j], 0.27 - i * 0.012, 0.27 - j * 0.012, 5, true), i % 4 ? "#8a6a43" : "#a5834f"));
+  }
+  mid.push(paint(at(new THREE.IcosahedronGeometry(0.36, 0), top.x, top.y + 0.05, top.z), "#5a9a3a"));
+  const rnd = seeded(77);
+  for (let k = 0; k < 7; k += 1) {
+    const f = frond(3.6 + rnd() * 0.6, k, 3);
+    f.rotateZ(0.05 + rnd() * 0.35 - (k % 3 === 0 ? 0.25 : 0));
+    f.rotateY((k / 7) * Math.PI * 2 + rnd() * 0.3);
+    f.translate(top.x, top.y + 0.1, top.z);
+    mid.push(f);
+  }
+  // Impostor: two-segment trunk + a drooping umbrella crown that starts at the trunk top.
+  const crown = new THREE.ConeGeometry(3.3, 1.5, 7, 1);
+  crown.deleteAttribute("uv");
+  const umbrella = paintGradient(at(crown.toNonIndexed(), top.x, top.y - 0.35, top.z), "#2f8a3a", "#7cc94c");
+  const lo = mergeParts([
+    paint(limb(pts[0], pts[4], 0.27, 0.22, 5, true), "#957447"),
+    paint(limb(pts[4], v3(top.x, top.y + 0.2, top.z), 0.22, 0.19, 5, true), "#957447"),
+    umbrella,
+  ]);
+  return { hi: palmGeometry(), mid: mergeParts(mid), lo, canopyBase: 2.5, height: 9 };
+}
+
+export function palmGeometry(): Geo {
+  const parts: Geo[] = [];
+  const pts = palmSpine();
   for (let i = 0; i < 7; i += 1) {
     // Reverse taper per segment = chunky ringed bark.
     const r = 0.27 - i * 0.012;
@@ -463,15 +579,28 @@ export function palmGeometry(): Geo {
 // Bush — round clustered puffs with flower dots (≈ 2.8 m wide, 1.3 m tall)
 // ---------------------------------------------------------------------------
 
+const BUSH_PUFFS: [number, number, number, number, number, [number, number, number]][] = [
+  [0, 0.62, 0, 0.82, 2, [1.2, 0.9, 1.1]],
+  [0.85, 0.45, 0.3, 0.58, 1, [1, 0.9, 1]],
+  [-0.8, 0.46, -0.2, 0.62, 2, [1, 0.9, 1]],
+  [0.15, 0.48, -0.75, 0.55, 1, [1, 0.9, 1]],
+  [-0.25, 0.42, 0.8, 0.5, 1, [1, 0.9, 1]],
+];
+
+/** Bush with a low-poly mid model and a single-blob impostor (no trunk). */
+export function bushTree(): TreeGeometry {
+  const mid: Geo[] = [];
+  BUSH_PUFFS.forEach(([x, y, z, r, d, s], i) => {
+    const g = at(blob(r * 1.04, 0, 41 + i * 5, 0.08, s, -y + 0.02), x, y, z);
+    mid.push(paintCanopy(g, "#3d8a2e", "#8fd04a", 0, 1.4, "#b8e868"));
+  });
+  const lo = paintCanopy(at(blob(1, 0, 47, 0.06, [1.45, 0.72, 1.3], -0.6), 0, 0.6, 0), "#3d8a2e", "#8fd04a", 0, 1.4, "#b8e868");
+  return { hi: bushGeometry(), mid: mergeParts(mid), lo: mergeParts([lo]), canopyBase: 0.3, height: 1.5 };
+}
+
 export function bushGeometry(): Geo {
   const parts: Geo[] = [];
-  const puffs: [number, number, number, number, number, [number, number, number]][] = [
-    [0, 0.62, 0, 0.82, 2, [1.2, 0.9, 1.1]],
-    [0.85, 0.45, 0.3, 0.58, 1, [1, 0.9, 1]],
-    [-0.8, 0.46, -0.2, 0.62, 2, [1, 0.9, 1]],
-    [0.15, 0.48, -0.75, 0.55, 1, [1, 0.9, 1]],
-    [-0.25, 0.42, 0.8, 0.5, 1, [1, 0.9, 1]],
-  ];
+  const puffs = BUSH_PUFFS;
   puffs.forEach(([x, y, z, r, d, s], i) => {
     const g = at(blob(r, d, 41 + i * 5, 0.1, s, -y + 0.02), x, y, z);
     parts.push(paintCanopy(g, "#3d8a2e", "#8fd04a", 0, 1.4, "#b8e868"));
@@ -626,6 +755,7 @@ function ribbon(points: THREE.Vector3[], widths: number[], side: THREE.Vector3, 
 export function bambooClump(): TreeGeometry {
   const parts: Geo[] = [];
   const lo: Geo[] = [];
+  const mid: Geo[] = [];
   const rnd = seeded(123);
   const culms = 8;
   for (let c = 0; c < culms; c += 1) {
@@ -666,12 +796,13 @@ export function bambooClump(): TreeGeometry {
         parts.push(ribbon([p, mid, tip], [0.04, 0.13, 0], side, "#3f8a30", "#8fd04a"));
       }
     }
+    mid.push(paint(limb(pts[0], pts[4], 0.15, 0.08, 4, true), c % 2 ? "#8fbf44" : "#a6cc4a"));
     if (c % 3 === 0) {
       const top = pts[4];
       lo.push(paintGradient(at(new THREE.ConeGeometry(0.9, h * 0.75, 5), top.x * 0.7, h * 0.55, top.z * 0.7), "#4f8f34", "#8fcf4a"));
     }
   }
-  return { hi: mergeParts(parts), lo: mergeParts(lo), canopyBase: 1, height: 12 };
+  return { hi: mergeParts(parts), mid: mergeParts([...mid, ...lo.map((g) => g.clone())]), lo: mergeParts(lo), canopyBase: 1, height: 12 };
 }
 
 // ---------------------------------------------------------------------------
@@ -688,8 +819,15 @@ export function hedgeSegment(): TreeGeometry {
     [2.25, 0.85, 0.05, 1.0, 1, 0.85],
   ];
   parts.push(...canopy(puffs, pal, 0, 1.8, 301));
+  const mid = canopy(
+    puffs.map(([x, y, z, r, , q]) => [x, y, z, r * 1.04, 0, q] as Puff),
+    { ...pal, accent: undefined },
+    0,
+    1.8,
+    301
+  );
   const lo = paintGradient(at(new THREE.BoxGeometry(6.2, 1.6, 1.6), 0, 0.75, 0), "#2f7a2a", "#7cc044");
-  return { hi: mergeParts(parts), lo: mergeParts([lo]), canopyBase: 0.3, height: 1.8 };
+  return { hi: mergeParts(parts), mid: mergeParts(mid), lo: mergeParts([lo]), canopyBase: 0.3, height: 1.8 };
 }
 
 // ---------------------------------------------------------------------------

@@ -215,37 +215,41 @@ export const ElevationProfile = memo(function ElevationProfile({
     const x = (d: number) => (d / route.length) * PROFILE_W;
     const y = (e: number) => PROFILE_H - ((e - min) / (max - min)) * (PROFILE_H - 10);
     const chunk = 40;
+    // One path per run of same-coloured bars (a long route has thousands of bars).
     const bars: { d: string; color: string }[] = [];
     for (let d = 0; d < route.length; d += chunk) {
       const e0 = route.elevationAt(d);
       const e1 = route.elevationAt(Math.min(d + chunk, route.length));
       const grade = ((e1 - e0) / chunk) * 100;
-      bars.push({
-        d: `M${x(d)},${PROFILE_H} L${x(d)},${y(e0)} L${x(d + chunk)},${y(e1)} L${x(d + chunk)},${PROFILE_H} Z`,
-        color: gradeColor(grade),
-      });
+      const color = gradeColor(grade);
+      const part = `M${x(d)},${PROFILE_H} L${x(d)},${y(e0)} L${x(d + chunk)},${y(e1)} L${x(d + chunk)},${PROFILE_H} Z`;
+      const last = bars[bars.length - 1];
+      if (last && last.color === color) last.d += part;
+      else bars.push({ d: part, color });
     }
     return { x, y, bars, segs: segments.map((s) => ({ ...s, x0: x(s.start), x1: x(s.end) })) };
   }, [route, segments]);
 
+  // The static part is one memoised element: HUD ticks only re-render the markers.
+  const backdrop = useMemo(
+    () => (
+      <g>
+        {geo.bars.map((b, i) => (
+          <path key={i} d={b.d} fill={b.color} fillOpacity={0.55} />
+        ))}
+        {geo.segs.map((s) => (
+          <rect key={s.id} x={s.x0} y={0} width={s.x1 - s.x0} height={4} fill={s.kind === "climb" ? "#ef4444" : "#22c55e"} />
+        ))}
+      </g>
+    ),
+    [geo]
+  );
   const local = positions.find((p) => p.isLocal);
 
   return (
     <div className={`${glass} rounded-2xl px-3 pt-2 pb-1 w-full`}>
       <svg viewBox={`0 0 ${PROFILE_W} ${PROFILE_H}`} preserveAspectRatio="none" className="w-full h-16">
-        {geo.bars.map((b, i) => (
-          <path key={i} d={b.d} fill={b.color} fillOpacity={0.55} />
-        ))}
-        {geo.segs.map((s) => (
-          <rect
-            key={s.id}
-            x={s.x0}
-            y={0}
-            width={s.x1 - s.x0}
-            height={4}
-            fill={s.kind === "climb" ? "#ef4444" : "#22c55e"}
-          />
-        ))}
+        {backdrop}
         {local && (
           <rect x={0} y={0} width={geo.x(local.distance)} height={PROFILE_H} fill="rgba(0,0,0,0.35)" />
         )}

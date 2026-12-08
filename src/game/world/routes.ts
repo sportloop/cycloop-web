@@ -1,8 +1,9 @@
 import { wrap } from "../core/math";
-import { Route, type RoutePath } from "../core/route";
+import { Route, SURFACE_CODES, type RoutePath } from "../core/route";
 import type { SegmentDefinition } from "../core/segments";
 import { LOOP_ROAD, type RoadNetwork } from "./roadNetwork";
 import { FARM_GRAVEL, HARBOUR_FRONT, JUNCTIONS, NORTH_ROAD } from "./routeRoads";
+import { MAINLAND_JUNCTIONS as MJ, MAINLAND_ROADS as MR } from "./mainlandRoads";
 
 /**
  * Routes are data over the road graph (world/roadNetwork.ts): an ordered,
@@ -31,15 +32,29 @@ export type RouteDefinition = {
   id: string;
   name: string;
   description: string;
-  /** Closed loop through the road graph, in riding order. */
-  path: RouteLeg[];
+  /** Closed loop through the road graph, in riding order (or built from the graph: junctions named by place). */
+  path: RouteLeg[] | ((roads: RoadNetwork) => RouteLeg[]);
   /** The same roads the other way round (the U-turn target). */
   oppositeId?: string;
   /** This is the "other way round" of a course (UI: direction toggle, `&dir=reverse`). */
   reverse?: boolean;
   /** Timed segments in this route's distance axis (a function when derived from its built profile). */
   segments: SegmentDefinition[] | ((route: Route, legs: BuiltLeg[]) => SegmentDefinition[]);
+  /**
+   * Flat sprints of the opposite route (`of`: its segment id) reused here,
+   * ridden the other way over the same stretch of road (they finish at the
+   * other end, hence their own id / name). Only flat sprints work both ways;
+   * climbs stay with their direction.
+   */
+  mirrorSprints?: MirrorSprint[];
 };
+
+export type MirrorSprint = { of: string; id: string; name: string };
+
+/** A sprint is "flat" (fair both ways) at or under this average grade. */
+export const FLAT_SPRINT_GRADE = 0.012;
+/** Minimum road between two segments of a route (m). */
+export const SEGMENT_GAP = 150;
 
 /** Sample step (m) of assembled routes. */
 const ROUTE_STEP = 2;
@@ -67,6 +82,78 @@ export const GRAVEL_ID = "farm-gravel";
 export const GRAVEL_REVERSE_ID = "farm-gravel-reverse";
 export const ISLAND_TOUR_ID = "island-tour";
 export const ISLAND_TOUR_REVERSE_ID = "island-tour-reverse";
+export const CAUSEWAY_CASTLE_ID = "causeway-castle";
+export const CAUSEWAY_CASTLE_REVERSE_ID = "causeway-castle-reverse";
+export const GRAND_LOOP_ID = "grand-cycloop";
+export const GRAND_LOOP_REVERSE_ID = "grand-cycloop-reverse";
+export const SALTWIND_TT_ID = "saltwind-tt";
+export const SALTWIND_TT_REVERSE_ID = "saltwind-tt-reverse";
+
+/**
+ * Causeway to Castle: out of the harbour, up the island's east coast and
+ * along the cliffs, over the lagoon bridge to the mainland, up the river
+ * valley to the market town and the cobbled castle climb (a lap of the
+ * courtyard), back down the valley, west along the lagoon road, the long
+ * causeway home and down through the hill farms to the harbour.
+ */
+function causewayCastle(roads: RoadNetwork): RouteLeg[] {
+  return [
+    { edge: LOOP_ROAD, dir: 1, from: 0, to: JUNCTIONS.northEast },
+    ...along(roads, NORTH_ROAD, "end", MJ.bridgeC),
+    ...along(roads, MR.lagoon, "start", "end"),
+    ...along(roads, MR.valley, "end", MJ.town),
+    ...along(roads, MR.castleClimb, "start", "end"),
+    round(roads, MR.courtyard, MJ.courtyard, MJ.courtyard, 1),
+    ...along(roads, MR.castleClimb, "end", "start"),
+    ...along(roads, MR.valley, MJ.town, "end"),
+    ...along(roads, MR.coast, MJ.D, "start"),
+    ...along(roads, MR.west, MJ.B, "end"),
+    ...along(roads, NORTH_ROAD, MJ.causewayC, "start"),
+    { edge: LOOP_ROAD, dir: 1, from: JUNCTIONS.northValley, to: LOOP_L },
+  ];
+}
+
+/** The mainland ring: west along the lagoon road, up Saltwind Strand, along the volcano's foot to Port Cadence and back by the south coast. */
+function grandLoop(roads: RoadNetwork): RouteLeg[] {
+  return [
+    ...along(roads, MR.coast, MJ.D, "start"),
+    ...along(roads, MR.west, MJ.B, "start"),
+    round(roads, MR.crit, MJ.critNorth, MJ.critSouth, 1),
+    ...along(roads, MR.coast, "end", MJ.D),
+  ];
+}
+
+/** Saltwind TT: south down the dead-straight strand, a short link and back north on the dune road. */
+function saltwindTT(roads: RoadNetwork): RouteLeg[] {
+  const mid: [number, number] = [MJ.A[0], (MJ.A[1] + MJ.B[1]) / 2 - 1500];
+  return [
+    ...along(roads, MR.west, mid, MJ.B),
+    ...along(roads, MR.coast, "start", MJ.duneSouth),
+    ...along(roads, MR.dune, "end", "start"),
+    ...along(roads, MR.west, MJ.A, mid),
+  ];
+}
+
+/** Mainland segments from the built profile: the biggest climb, then sprints away from it. */
+function plannedSegments(prefix: string, names: { climb: string; sprints: string[] }) {
+  return (route: Route): SegmentDefinition[] => {
+    const out: SegmentDefinition[] = [];
+    const climb = pickClimb(route);
+    const taken: [number, number][] = [];
+    if (climb) {
+      out.push({ id: `${prefix}-kom`, name: names.climb, kind: "climb", ...climb });
+      taken.push([climb.start, climb.end]);
+    }
+    names.sprints.forEach((name, k) => {
+      const sp = pickSprint(route, taken);
+      if (!sp) return;
+      out.push({ id: `${prefix}-sprint-${k + 1}`, name, kind: "sprint", ...sp });
+      taken.push([sp.start, sp.end]);
+    });
+    return out.sort((a, b) => a.start - b.start);
+  };
+}
+
 
 /**
  * Route distance where the route rides `edge` at edge distance `s` — the
@@ -94,6 +181,9 @@ function segmentOn(legs: BuiltLeg[], seg: Omit<SegmentDefinition, "start" | "end
   return { ...seg, start: routeDistanceOn(legs, edge, s0, pass), end: routeDistanceOn(legs, edge, s1, pass) };
 }
 
+/** The causeway sprint starts past Gull Rock, the islet half way across (m along the causeway). */
+const CAUSEWAY_SPRINT_FROM = 2050;
+
 /** Loop legs from the start/finish line out to a junction and back from another (forward), or mirrored (reverse). */
 const LOOP_L = 6448;
 function viaRoad(edge: string, out: number, back: number, reverse: boolean): RouteLeg[] {
@@ -103,6 +193,122 @@ function viaRoad(edge: string, out: number, back: number, reverse: boolean): Rou
     { edge: LOOP_ROAD, dir: 1, from: back, to: LOOP_L },
   ];
   return reverse ? fwd.reverse().map((l) => ({ edge: l.edge, dir: -l.dir as 1 | -1, from: l.to, to: l.from })) : fwd;
+}
+
+// ---------------------------------------------------------------------------
+// Graph walking helpers (mainland routes name their junctions by place)
+// ---------------------------------------------------------------------------
+
+type Place = readonly [number, number] | "start" | "end";
+
+/** Edge ids of a chain (or the edge itself) with each one's offset along the chain. */
+function chainParts(roads: RoadNetwork, id: string) {
+  let at = 0;
+  return (roads.chains.get(id) ?? [id]).map((eid) => {
+    const e = roads.edge(eid);
+    if (!e) throw new Error(`No road "${eid}"`);
+    const L = e.line.closed ? e.line.count * e.line.step : (e.line.count - 1) * e.line.step;
+    const part = { id: eid, from: at, length: L, closed: e.line.closed };
+    at += L;
+    return part;
+  });
+}
+
+/** Chain distance of a place on chain / edge `id`. */
+function chainPos(roads: RoadNetwork, id: string, p: Place) {
+  const parts = chainParts(roads, id);
+  if (p === "start") return 0;
+  if (p === "end") return parts[parts.length - 1].from + parts[parts.length - 1].length;
+  const at = roads.locate(id, p[0], p[1]);
+  return parts.find((q) => q.id === at.edge)!.from + at.s;
+}
+
+/** Legs riding chain (or edge) `id` from place `a` to place `b` (direction follows). */
+export function along(roads: RoadNetwork, id: string, a: Place, b: Place): RouteLeg[] {
+  const parts = chainParts(roads, id);
+  const ca = chainPos(roads, id, a);
+  const cb = chainPos(roads, id, b);
+  const dir: 1 | -1 = cb >= ca ? 1 : -1;
+  const lo = Math.min(ca, cb);
+  const hi = Math.max(ca, cb);
+  const legs: RouteLeg[] = [];
+  for (const q of parts) {
+    const s0 = Math.max(lo, q.from) - q.from;
+    const s1 = Math.min(hi, q.from + q.length) - q.from;
+    if (s1 - s0 < 0.5) continue;
+    legs.push(dir > 0 ? { edge: q.id, dir, from: s0, to: s1 } : { edge: q.id, dir, from: s1, to: s0 });
+  }
+  return dir > 0 ? legs : legs.reverse();
+}
+
+/** Round a closed edge from place `a` to place `b` (a full lap when they're the same) in direction `dir`. */
+export function round(roads: RoadNetwork, id: string, a: readonly [number, number], b: readonly [number, number], dir: 1 | -1): RouteLeg {
+  const sa = roads.locate(id, a[0], a[1]).s;
+  const sb = roads.locate(id, b[0], b[1]).s;
+  return { edge: id, dir, from: sa, to: sb };
+}
+
+/** The same legs ridden the other way round. */
+export const mirrorLegs = (legs: RouteLeg[]): RouteLeg[] =>
+  [...legs].reverse().map((l) => ({ edge: l.edge, dir: -l.dir as 1 | -1, from: l.to, to: l.from }));
+
+/**
+ * Segments picked from a built route's profile: the biggest sustained climb
+ * (no 100 m descending inside, ≥ 3.5% average, `minLen`–`maxLen` m) and the
+ * flattest, straightest 400 m stretches for sprints (kept apart from the climb
+ * and from each other). For routes whose terrain is generated.
+ */
+export function pickClimb(route: Route, minLen = 500, maxLen = 3200, exclude: [number, number][] = []) {
+  const step = route.step;
+  const n = route.count;
+  const e = route.elevations;
+  // falls[k]: samples (prefix count) where the road doesn't gain over the next 100 m.
+  const w100 = Math.round(100 / step);
+  const falls = new Int32Array(n + 1);
+  for (let k = 0; k < n; k += 1) falls[k + 1] = falls[k] + (k + w100 < n && e[k + w100] <= e[k] ? 1 : 0);
+  let best: { start: number; end: number; score: number } | null = null;
+  for (let i = 0; i < n; i += 5) {
+    for (let len = minLen; len <= maxLen; len += 50) {
+      const j = i + Math.round(len / step);
+      if (j >= n - 5) break;
+      const gain = e[j] - e[i];
+      const avg = gain / len;
+      if (avg < 0.04 || gain < 45) continue;
+      const a = i * step;
+      const b = j * step;
+      if (exclude.some(([x, y]) => a < y && b > x)) continue;
+      if (falls[Math.max(i, j - w100) + 1] - falls[i] > 0) continue;
+      const score = gain * Math.sqrt(avg);
+      if (!best || score > best.score) best = { start: a, end: b, score };
+    }
+  }
+  return best ? { start: best.start, end: best.end } : null;
+}
+
+export function pickSprint(route: Route, exclude: [number, number][] = [], len = 400, within?: [number, number]) {
+  const step = route.step;
+  const n = route.count;
+  const w = Math.round(len / step);
+  // Prefix sums of heading change and |grade|.
+  const turn = new Float64Array(n + 1);
+  const rough = new Float64Array(n + 1);
+  for (let k = 0; k < n; k += 1) {
+    const p = k > 0 ? k - 1 : n - 1;
+    turn[k + 1] = turn[k] + Math.abs(route.txs[k] * route.tzs[p] - route.tzs[k] * route.txs[p]);
+    rough[k + 1] = rough[k] + Math.abs(route.grades[k]);
+  }
+  let best: { start: number; score: number } | null = null;
+  for (let i = 0; i + w < n - 2; i += 10) {
+    const a = i * step;
+    const b = a + len;
+    if (within && (a < within[0] || b > within[1])) continue;
+    if (exclude.some(([x, y]) => a < y + 300 && b > x - 300)) continue;
+    const avg = (route.elevations[i + w] - route.elevations[i]) / len;
+    if (Math.abs(avg) > 0.03) continue;
+    const score = (turn[i + w] - turn[i + 1]) * 4 + ((rough[i + w] - rough[i]) / 5) * 0.4 + Math.abs(avg) * 20;
+    if (!best || score < best.score) best = { start: a, score };
+  }
+  return best ? { start: best.start, end: best.start + len } : null;
 }
 
 /**
@@ -168,16 +374,15 @@ export const ROUTE_DEFINITIONS: RouteDefinition[] = [
     oppositeId: HARBOUR_LOOP_ID,
     reverse: true,
     /**
-     * Picked from the reversed profile (not the forward stretches mirrored):
-     * - Beach Road Sprint: the shoreline east of the peninsula, flat and
-     *   open, 400 m.
+     * - Harbour Wall Sprint: the forward loop's dead-flat Harbour Front
+     *   Sprint ridden the other way (it used to have its own Beach Road
+     *   Sprint on the stretch just after it, 50 m away — the flat quays are
+     *   now one sprint, raced both ways).
      * - Quayside Sprint: the reverse loop's finish off the coast road into
      *   the village (−2% average).
      */
-    segments: (_route, legs) => [
-      segmentOn(legs, { id: "beach-road-sprint", name: "Beach Road Sprint", kind: "sprint" }, HARBOUR_FRONT, 548, 148),
-      segmentOn(legs, { id: "quayside-sprint", name: "Quayside Sprint", kind: "sprint" }, LOOP_ROAD, 450, 50),
-    ],
+    segments: (_route, legs) => [segmentOn(legs, { id: "quayside-sprint", name: "Quayside Sprint", kind: "sprint" }, LOOP_ROAD, 450, 50)],
+    mirrorSprints: [{ of: "harbour-front-sprint", id: "harbour-wall-sprint", name: "Harbour Wall Sprint" }],
   },
   {
     id: GRAVEL_ID,
@@ -215,6 +420,8 @@ export const ROUTE_DEFINITIONS: RouteDefinition[] = [
       segmentOn(legs, { id: "village-wall", name: "Village Wall", kind: "climb" }, FARM_GRAVEL, 3380, 2917),
       segmentOn(legs, { id: "pasture-climb", name: "Pasture Climb", kind: "climb" }, FARM_GRAVEL, 1930, 1120),
     ],
+    /** The flat estate lane at the mountain's foot, towards the orchards (the forward Foothill Lane Sprint backwards). */
+    mirrorSprints: [{ of: "foothill-lane-sprint", id: "orchard-lane-sprint", name: "Orchard Lane Sprint" }],
   },
   {
     id: ISLAND_TOUR_ID,
@@ -255,6 +462,125 @@ export const ROUTE_DEFINITIONS: RouteDefinition[] = [
       segmentOn(legs, { id: "west-wall-kom", name: "West Wall KOM", kind: "climb" }, LOOP_ROAD, 4858, 3820),
       segmentOn(legs, { id: "east-coast-sprint", name: "East Coast Sprint", kind: "sprint" }, NORTH_ROAD, 2748, 2348),
       segmentOn(legs, { id: "cliff-climb", name: "Cliff Climb", kind: "climb" }, NORTH_ROAD, 1262, 697),
+    ],
+  },
+  {
+    id: CAUSEWAY_CASTLE_ID,
+    name: "Causeway to Castle",
+    description:
+      "Over the lagoon bridge to the mainland, up the river valley to the market town and the cobbled castle climb, then home along the lagoon road and the long causeway.",
+    path: causewayCastle,
+    oppositeId: CAUSEWAY_CASTLE_REVERSE_ID,
+    /**
+     * - Castle Cobbles: the climb through the walls to the courtyard (~860 m, ~9%, max 13%).
+     * - Causeway Sprint: flat out over the water on the causeway's last
+     *   stretch, past Gull Rock to the island, 400 m.
+     * - Valley Sprint: the flattest straight on the river-valley road, 400 m.
+     * - Lagoon West Sprint: the reverse's Lagoon Road Sprint, westbound.
+     */
+    segments: (route, legs) => {
+      const L = legs.find((l) => l.edge === MR.castleClimb)!;
+      const cob = segmentOn(legs, { id: "castle-cobbles", name: "Castle Cobbles", kind: "climb" }, MR.castleClimb, 16, L.edgeLength - 14);
+      const cw = legs.find((l) => l.edge === MR.causeway)!;
+      const sprint = pickSprint(route, [[cob.start, cob.end]], 400, [cw.routeFrom + CAUSEWAY_SPRINT_FROM, cw.routeTo - 300]);
+      const out: SegmentDefinition[] = [cob];
+      if (sprint) out.push({ id: "causeway-sprint", name: "Causeway Sprint", kind: "sprint", ...sprint });
+      const vl = legs.filter((l) => l.edge === MR.valley);
+      const v = vl[vl.length - 1];
+      const vs = pickSprint(route, out.map((s) => [s.start, s.end] as [number, number]), 400, [v.routeFrom + 100, v.routeTo - 200]);
+      if (vs) out.push({ id: "valley-sprint", name: "Valley Sprint", kind: "sprint", ...vs });
+      return out.sort((a, b) => a.start - b.start);
+    },
+    mirrorSprints: [{ of: "lagoon-road-sprint", id: "lagoon-west-sprint", name: "Lagoon West Sprint" }],
+  },
+  {
+    id: CAUSEWAY_CASTLE_REVERSE_ID,
+    name: "Causeway to Castle Reverse",
+    description:
+      "The causeway first: down through the hill farms, out over the water to the mainland, along the lagoon road and up the valley to the castle cobbles, home over the lagoon bridge.",
+    path: (roads) => mirrorLegs(causewayCastle(roads)),
+    oppositeId: CAUSEWAY_CASTLE_ID,
+    reverse: true,
+    /**
+     * - Castle Cobbles: ridden up both ways (the courtyard lap turns you round).
+     * - Lagoon Road Sprint: eastward along the lagoon road, 400 m.
+     * - Causeway Outbound Sprint / Upstream Sprint: the forward route's flat
+     *   Causeway and Valley sprints, ridden the other way.
+     */
+    segments: (route, legs) => {
+      const L = legs.filter((l) => l.edge === MR.castleClimb)[0];
+      const cob = segmentOn(legs, { id: "castle-cobbles", name: "Castle Cobbles", kind: "climb" }, MR.castleClimb, 16, L.edgeLength - 14);
+      const out: SegmentDefinition[] = [cob];
+      const lr = legs.find((l) => l.edge === MR.lagoonRoad)!;
+      const s1 = pickSprint(route, [[cob.start, cob.end]], 400, [lr.routeFrom + 200, lr.routeTo - 100]);
+      if (s1) out.push({ id: "lagoon-road-sprint", name: "Lagoon Road Sprint", kind: "sprint", ...s1 });
+      return out.sort((a, b) => a.start - b.start);
+    },
+    mirrorSprints: [
+      { of: "causeway-sprint", id: "causeway-out-sprint", name: "Causeway Outbound Sprint" },
+      { of: "valley-sprint", id: "upstream-sprint", name: "Upstream Sprint" },
+    ],
+  },
+  {
+    id: GRAND_LOOP_ID,
+    name: "Grand Cycloop Loop",
+    description:
+      "The mainland ring: the lagoon road west, Saltwind Strand's 6 km straight, along the foot of Mount Ashcrown to Port Cadence, round the crit circuit and home by the south coast.",
+    path: grandLoop,
+    oppositeId: GRAND_LOOP_REVERSE_ID,
+    segments: plannedSegments("grand", { climb: "Ashcrown Foothills", sprints: ["Strand Sprint", "Coast Sprint"] }),
+  },
+  {
+    id: GRAND_LOOP_REVERSE_ID,
+    name: "Grand Cycloop Loop Reverse",
+    description:
+      "The ring the other way: the south coast to Port Cadence, the foothill road under the volcano, down Saltwind Strand and back along the lagoon.",
+    path: (roads) => mirrorLegs(grandLoop(roads)),
+    oppositeId: GRAND_LOOP_ID,
+    reverse: true,
+    segments: plannedSegments("grand-rev", { climb: "Cadence Climb", sprints: ["Foothill Sprint", "Strand Sprint"] }),
+  },
+  {
+    id: SALTWIND_TT_ID,
+    name: "Saltwind TT",
+    description: "Flat and fast: 6 km dead straight down Saltwind Strand with the sea on your right, back north through the dunes.",
+    path: saltwindTT,
+    oppositeId: SALTWIND_TT_REVERSE_ID,
+    segments: (route, legs) => {
+      const st = legs.find((l) => l.edge === MR.strand)!;
+      const sp = pickSprint(route, [], 400, [st.routeTo - 900, st.routeTo - 200]);
+      const d = legs.find((l) => l.edge === MR.dune)!;
+      const sp2 = pickSprint(route, sp ? [[sp.start, sp.end]] : [], 400, [d.routeFrom + 300, d.routeTo - 300]);
+      return [
+        ...(sp ? [{ id: "strand-sprint", name: "Strand Sprint", kind: "sprint" as const, ...sp }] : []),
+        ...(sp2 ? [{ id: "dune-sprint", name: "Dune Road Sprint", kind: "sprint" as const, ...sp2 }] : []),
+      ];
+    },
+    mirrorSprints: [
+      { of: "dune-sprint", id: "sandpiper-sprint", name: "Sandpiper Sprint" },
+      { of: "strand-sprint", id: "breakers-sprint", name: "Breakers Sprint" },
+    ],
+  },
+  {
+    id: SALTWIND_TT_REVERSE_ID,
+    name: "Saltwind TT Reverse",
+    description: "South through the dunes, then 6 km dead straight up Saltwind Strand with the sea on your left.",
+    path: (roads) => mirrorLegs(saltwindTT(roads)),
+    oppositeId: SALTWIND_TT_ID,
+    reverse: true,
+    segments: (route, legs) => {
+      const st = legs.find((l) => l.edge === MR.strand)!;
+      const sp = pickSprint(route, [], 400, [st.routeTo - 1200, st.routeTo - 500]);
+      const d = legs.find((l) => l.edge === MR.dune)!;
+      const sp2 = pickSprint(route, sp ? [[sp.start, sp.end]] : [], 400, [d.routeFrom + 500, d.routeTo - 900]);
+      return [
+        ...(sp2 ? [{ id: "dune-sprint", name: "Dune Road Sprint", kind: "sprint" as const, ...sp2 }] : []),
+        ...(sp ? [{ id: "strand-sprint", name: "Strand Sprint", kind: "sprint" as const, ...sp }] : []),
+      ];
+    },
+    mirrorSprints: [
+      { of: "strand-sprint", id: "tideline-sprint", name: "Tideline Sprint" },
+      { of: "dune-sprint", id: "marram-sprint", name: "Marram Sprint" },
     ],
   },
 ];
@@ -307,7 +633,7 @@ function edgePoint(line: EdgeLine, L: number, s: number, out: [number, number, n
  * is the road's sample (N − j) mod N. Anything else is walked edge by edge
  * and arc-length resampled.
  */
-function assemble(def: RouteDefinition, roads: RoadNetwork): { path: RoutePath; legs: BuiltLeg[] } {
+function assemble(def: RouteDefinition & { path: RouteLeg[] }, roads: RoadNetwork): { path: RoutePath; legs: BuiltLeg[] } {
   const lines = def.path.map((leg) => {
     const e = roads.edge(leg.edge);
     if (!e) throw new Error(`Route ${def.id}: unknown road edge "${leg.edge}"`);
@@ -518,7 +844,7 @@ export type RouteRegistry = {
 };
 
 /** Is `b` exactly `a` ridden the other way round (same legs, reversed)? */
-function isMirror(a: RouteDefinition, b: RouteDefinition) {
+function isMirror(a: { path: RouteLeg[] }, b: { path: RouteLeg[] }) {
   const n = a.path.length;
   if (b.path.length !== n) return false;
   return a.path.every((l, k) => {
@@ -527,7 +853,63 @@ function isMirror(a: RouteDefinition, b: RouteDefinition) {
   });
 }
 
-export function buildRoutes(roads: RoadNetwork, defs: RouteDefinition[] = ROUTE_DEFINITIONS): RouteRegistry {
+/** Route position of an edge position (the pass nearest `near`), or null if `legs` don't ride there. */
+function onLegs(legs: BuiltLeg[], length: number, edge: string, s: number, near: number): number | null {
+  let best: number | null = null;
+  let gap = Infinity;
+  for (const leg of legs) {
+    if (leg.edge !== edge) continue;
+    const raw = leg.dir * (s - leg.edgeFrom);
+    const u = leg.closed ? wrap(raw, leg.edgeLength) : raw;
+    if (u < -1e-6 || u > leg.span + 1e-6) continue;
+    const p = wrap(leg.routeFrom + (u / (leg.span || 1)) * (leg.routeTo - leg.routeFrom), length);
+    const g = Math.abs(wrap(p - near + length / 2, length) - length / 2);
+    if (g < gap) {
+      gap = g;
+      best = p;
+    }
+  }
+  return best;
+}
+
+/** Edge position of a route position. */
+function edgeAtRoute(legs: BuiltLeg[], length: number, pos: number) {
+  const p = wrap(pos, length);
+  for (const leg of legs) {
+    if (p < leg.routeFrom || p >= leg.routeTo) continue;
+    const u = ((p - leg.routeFrom) / (leg.routeTo - leg.routeFrom || 1)) * leg.span;
+    const raw = leg.edgeFrom + leg.dir * u;
+    return { edge: leg.edge, s: leg.closed ? wrap(raw, leg.edgeLength) : raw, dir: leg.dir };
+  }
+  return null;
+}
+
+/**
+ * `src` (a flat sprint of `opp`) ridden the other way on `route`: the same
+ * stretch of road, start and end swapped. Null if `route` doesn't ride the
+ * whole stretch against `opp`'s direction, or it isn't flat.
+ */
+function mirrorSegment(route: Route, legs: BuiltLeg[], opp: Route, oppLegs: BuiltLeg[], src: SegmentDefinition, m: MirrorSprint): SegmentDefinition | null {
+  const avg = (opp.elevationAt(src.end) - opp.elevationAt(src.start)) / (src.end - src.start);
+  if (Math.abs(avg) > FLAT_SPRINT_GRADE) return null;
+  const a = edgeAtRoute(oppLegs, opp.length, src.end);
+  const b = edgeAtRoute(oppLegs, opp.length, src.start);
+  if (!a || !b) return null;
+  // Same-length loops ridden backwards: the stretch is near L − d (picks the right pass on roads ridden twice).
+  const guess = (d: number) => (Math.abs(route.length - opp.length) < 1 ? route.length - d : d);
+  const start = onLegs(legs, route.length, a.edge, a.s, guess(src.end));
+  const end = onLegs(legs, route.length, b.edge, b.s, guess(src.start));
+  if (start === null || end === null || end <= start) return null;
+  // Against the source's direction, over the same length of road.
+  const here = edgeAtRoute(legs, route.length, (start + end) / 2);
+  const there = edgeAtRoute(oppLegs, opp.length, (src.start + src.end) / 2);
+  if (!here || !there || here.edge !== there.edge || here.dir !== -there.dir) return null;
+  if (Math.abs(end - start - (src.end - src.start)) > 0.1 * (src.end - src.start)) return null;
+  return { id: m.id, name: m.name, kind: "sprint", start, end };
+}
+
+export function buildRoutes(roads: RoadNetwork, input: RouteDefinition[] = ROUTE_DEFINITIONS): RouteRegistry {
+  const defs = input.map((d) => ({ ...d, path: typeof d.path === "function" ? d.path(roads) : d.path }));
   const routes: Route[] = [];
   const byId = new Map<string, Route>();
   const legsById = new Map<string, BuiltLeg[]>();
@@ -542,10 +924,11 @@ export function buildRoutes(roads: RoadNetwork, defs: RouteDefinition[] = ROUTE_
     // Riding surface per sample, from the leg's edge.
     const surfaces = new Uint8Array(route.count);
     for (const leg of legs) {
-      if (roads.edge(leg.edge)?.surface !== "gravel") continue;
+      const code = SURFACE_CODES[roads.edge(leg.edge)?.surface ?? "asphalt"];
+      if (!code) continue;
       const i0 = Math.max(0, Math.round(leg.routeFrom / route.step));
       const i1 = Math.min(route.count, Math.round(leg.routeTo / route.step));
-      surfaces.fill(1, i0, i1);
+      surfaces.fill(code, i0, i1);
     }
     route.surfaces = surfaces;
     if (legs.some((l) => (roads.edge(l.edge)?.style.half ?? 4) !== 4)) {
@@ -562,6 +945,25 @@ export function buildRoutes(roads: RoadNetwork, defs: RouteDefinition[] = ROUTE_
     routes.push(route);
     byId.set(def.id, route);
     legsById.set(def.id, legs);
+  }
+  // Flat sprints reused the other way round (after every route's own segments exist).
+  const own = new Map(routes.map((r) => [r.id, r.segments]));
+  for (const def of defs) {
+    if (!def.mirrorSprints?.length || !def.oppositeId) continue;
+    const route = byId.get(def.id)!;
+    const opp = byId.get(def.oppositeId);
+    const mirrorable = def.oppositeId ? own.get(def.oppositeId) : undefined;
+    if (!opp || !mirrorable) continue;
+    const added: SegmentDefinition[] = [];
+    for (const m of def.mirrorSprints) {
+      const src = mirrorable.find((s) => s.id === m.of);
+      if (!src || src.kind !== "sprint") continue;
+      const seg = mirrorSegment(route, legsById.get(def.id)!, opp, legsById.get(opp.id)!, src, m);
+      if (!seg) continue;
+      const clash = [...route.segments, ...added].some((t) => seg.start < t.end + SEGMENT_GAP && seg.end > t.start - SEGMENT_GAP);
+      if (!clash) added.push(seg);
+    }
+    if (added.length) route.segments = [...route.segments, ...added].sort((a, b) => a.start - b.start);
   }
   const fallback = routes[0];
   /** U-turns between exact mirrors map d ↔ L − d (exact, even on roads ridden twice). */

@@ -157,6 +157,8 @@ function pick(defs: PropDefinition[], rng: () => number) {
 
 const CHUNK = 250;
 const SMALL_CULL = 420;
+/** Landmark-sized baked props (barns, lighthouse…) beyond this (m) are a few pixels: hidden. */
+const BIG_CULL = 4000;
 const noop = () => {};
 const GLOBAL_PATCHES = new Set(["atmo", "ink-mask", "atmo-glow"]);
 const UP = new THREE.Vector3(0, 1, 0);
@@ -496,8 +498,9 @@ export function placeProps(world: World, segments: SegmentDefinition[], defs: Pr
     merged.computeBoundingSphere();
     const mesh = new THREE.Mesh(merged, material);
     mesh.position.copy(c);
-    // Small clutter disappears beyond ~600 m (it is sub-pixel there anyway).
-    if (!big) animated.push({ update: noop, object: mesh, cullDistance: SMALL_CULL + merged.boundingSphere!.radius });
+    // Small clutter disappears beyond ~600 m (it is sub-pixel there anyway);
+    // landmarks only once far out over the archipelago.
+    animated.push({ update: noop, object: mesh, cullDistance: (big ? BIG_CULL : SMALL_CULL) + merged.boundingSphere!.radius });
     mesh.castShadow = shadow && !(material as THREE.MeshBasicMaterial).isMeshBasicMaterial;
     mesh.receiveShadow = true;
     group.add(mesh);
