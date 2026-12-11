@@ -17,7 +17,8 @@ export type AshPath = {
   count: number;
   step: number;
   length: number;
-  /** Chain distance of the summit and of Wf. */
+  /** Chain distance of the climb's KOM line, the summit joint (the plateau's end) and Wf. */
+  komS: number;
   summitS: number;
   wfS: number;
 };

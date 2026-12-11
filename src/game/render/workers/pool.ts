@@ -215,8 +215,16 @@ export function startStreamWorkers() {
 
 /**
  * The page-wide stream worker pool (once started, see `startStreamWorkers`).
- * Null before that, where module workers aren't available (SSR, tests) or
- * with `?workers=0`: callers then run tasks.ts on the main thread.
+ * Opt-in with `?workers=N` (`?workers=auto`: one per spare core, ≤ 3).
+ * Null otherwise, before the start, or where module workers aren't available
+ * (SSR, tests): callers then run tasks.ts on the main thread, time-sliced.
+ *
+ * Off by default: measured (Dec 2026, 3 runs each, first 60 s of a ride on
+ * causeway-castle / grand-cycloop / island-loop) the main-thread path had the
+ * same time to first frame and worst frame, and about half the >50 ms frames
+ * (median 7 / 3 / 6 vs 12 / 7 / 13 with workers) — each worker rebuilding the
+ * whole world (0.4–0.7 s, seconds under load) and the result hand-off cost
+ * more than the sliced inline generation they replace.
  */
 export function streamWorkers(): StreamWorkers | null {
   if (!started) return null;
@@ -225,8 +233,9 @@ export function streamWorkers(): StreamWorkers | null {
   if (typeof window === "undefined" || typeof Worker === "undefined") return null;
   try {
     const q = new URLSearchParams(window.location.search);
-    if (q.get("workers") === "0") return null;
-    const n = Number(q.get("workers")) || defaultCount();
+    const w = q.get("workers");
+    if (!w || w === "0") return null;
+    const n = w === "auto" ? defaultCount() : Number(w) || defaultCount();
     shared = new StreamWorkers(n);
   } catch (err) {
     console.warn("stream workers unavailable, generating on the main thread", err);

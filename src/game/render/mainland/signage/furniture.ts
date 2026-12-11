@@ -304,8 +304,15 @@ export function buildSegmentFurniture(ctx: SiteContext, spec: SegmentFurnitureSp
     return { m, x, y, z, heading, f };
   };
 
+  /** Would something `r` m wide here stand on a road (a junction's other arm, a parallel leg)? */
+  const blocked = (s: number, lat: number, r: number) => {
+    if (!ctx.roadDistance) return false;
+    const f = poly.at(s);
+    return ctx.roadDistance(f.x - f.tz * lat, f.z + f.tx * lat) < r + 0.1;
+  };
+
   const board = (s: number, panel: string, w: number, h: number, y0: number) => {
-    if (s < 0 || s > L) return;
+    if (s < 0 || s > L || blocked(s, half + 1.6 + w / 2, w / 2)) return;
     const { m } = frame(s, half + 1.6 + w / 2, "rider");
     for (const sx of [-1, 1]) mesher.solid(cyl(0.05, y0 + h + 0.05), SIGN_COLORS.post, at(m, sx * (w / 2 - 0.18), 0, -0.06));
     mesher.solid(box(w + 0.06, h + 0.06, 0.05), SIGN_COLORS.back, at(m, 0, y0 + h / 2, -0.02));
@@ -326,6 +333,7 @@ export function buildSegmentFurniture(ctx: SiteContext, spec: SegmentFurnitureSp
       const s = seg.end - 18 - k * (bw + 0.6);
       if (s < seg.start || s < 0) break;
       for (const side of [1, -1]) {
+        if (blocked(s, side * (half + 1.0), 0.5) || blocked(s - bw / 2, side * (half + 1.0), 0.5) || blocked(s + bw / 2, side * (half + 1.0), 0.5)) continue;
         const { m } = frame(s, side * (half + 1.0), "road");
         for (const sx of [-1, 1]) mesher.solid(cyl(0.035, 1.2), SIGN_COLORS.post, at(m, sx * (bw / 2 + 0.02), 0, -0.04));
         mesher.solid(box(bw, 0.03, 0.03), SIGN_COLORS.post, at(m, 0, 1.18, -0.04));
@@ -338,6 +346,7 @@ export function buildSegmentFurniture(ctx: SiteContext, spec: SegmentFurnitureSp
       const s = seg.end - 6 - k * 14;
       if (s < seg.start || s < 0) break;
       for (const side of [1, -1]) {
+        if (blocked(s, side * (half + 2.2), 1)) continue;
         const { m } = frame(s, side * (half + 2.2), "angled");
         const fh = 2.3;
         const fw = fh * (160 / 480);

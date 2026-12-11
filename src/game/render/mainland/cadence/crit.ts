@@ -12,7 +12,7 @@ import type { KitBuild, SiteContext } from "../types";
 import { buildCrowd, type Fan } from "./crowd";
 import { lampRecord } from "./landmarks";
 import { Mesher, shade, type V } from "./mesher";
-import { cityPlan, type CityRoad } from "./plan";
+import { cityPlanSteps, type CityRoad } from "./plan";
 
 /**
  * Port Cadence crit dressing — a technical night-crit street circuit:
@@ -121,7 +121,7 @@ function bannerTexture(text: string, sub: string) {
 }
 
 export function* critSteps(ctx: SiteContext, spec: CritSpec): KitSteps<CritBuild> {
-  const plan = cityPlan(spec.roads, ctx.heightAt, spec.seed);
+  const plan = yield* cityPlanSteps(spec.roads, ctx.heightAt, spec.seed);
   const road = spec.roads.find((r) => r.id === spec.crit)!;
   const line = new Line(road);
   const L = line.length;

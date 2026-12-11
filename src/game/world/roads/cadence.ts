@@ -2,7 +2,7 @@ import { clamp, lerp, smoothstep } from "../../core/math";
 import { getPads } from "../mainland";
 import { CRIT_CORNERS, STADIUM, type XZ } from "../mainlandLayout";
 import { mapToWorld } from "../regions";
-import type { RouteRoadSpec } from "../routeRoads";
+import type { RouteRoadSpec, SurfaceKind } from "../routeRoads";
 import { DOCKS, HARBOUR_HILL, HILL_SOUTH, MARINA_MOUTH, QUAY_Y, SEA_WALL, cadenceWaterAt } from "../terrain/cadence";
 
 /**
@@ -262,6 +262,35 @@ export function velodromeSurfaceAt(x: number, z: number): number | null {
   return v.ys[i] + Math.min(o, half) * v.tanB[i];
 }
 
+/**
+ * The crit's cobbled pavé: the east street (corner B → C of `CRIT_CORNERS`),
+ * clear of the corners. The crit kit draws it; the loop rides it as cobbles.
+ */
+export const CRIT_PAVE: [XZ, XZ] = [
+  [CRIT_CORNERS[1][0], CRIT_CORNERS[1][1] + 26],
+  [CRIT_CORNERS[2][0], CRIT_CORNERS[2][1] - 22],
+];
+
+/** The crit loop's surface override (`RouteRoadSpec.surfaceOverride`): cobbles on the pavé. */
+export function critSurfaceAt(x: number, z: number): SurfaceKind | null {
+  const [a, b] = CRIT_PAVE;
+  if (Math.abs(x - a[0]) > 8) return null;
+  return z >= Math.min(a[1], b[1]) && z <= Math.max(a[1], b[1]) ? "cobble" : null;
+}
+
+/**
+ * Along-track level on the banked track (the inner edge's height — banking
+ * taken out), null off the track proper (tunnels, apron): routes read their
+ * grade from it, so the line rising onto the bankings doesn't show as climbing.
+ */
+export function velodromeLevelAt(x: number, z: number): number | null {
+  if (velodromeSurfaceAt(x, z) === null) return null;
+  const v = velodrome();
+  const i = velodromeIndex(x, z);
+  const o = (x - v.xs[i]) * v.ox[i] + (z - v.zs[i]) * v.oz[i];
+  return o >= -v.width / 2 && o < v.width / 2 ? v.innerY : null;
+}
+
 // ---------------------------------------------------------------------------
 // Specs
 // ---------------------------------------------------------------------------
@@ -457,6 +486,7 @@ export function cadenceRoadSpecs(): RouteRoadSpec[] {
       smoothing: 30,
       lead: 12,
       surfaceAt: velodromeSurfaceAt,
+      levelAt: velodromeLevelAt,
     },
     {
       // The Lido pier: a plank deck loop out over the sea from the promenade.

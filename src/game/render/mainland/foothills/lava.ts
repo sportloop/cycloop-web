@@ -5,7 +5,10 @@ import { rockGeo } from "../../props/landmarks-kit";
 import { floraMaterial } from "../../flora";
 import { bakeSway, windDepthMaterial } from "../../flora/wind";
 import type { KitBuild, PathXZ, SiteContext } from "../types";
-import { distToPath, distToSegment, fbm, finish, mergeVC, pointInPolygon, polygonArea, polygonBounds, rngFor, smoothstep, Soup, vnoise } from "./common";
+import { distToPath, distToSegment, fbm, finish, mergeVCSteps, pointInPolygon, polygonArea, polygonBounds, rngFor, smoothstep, Soup, vnoise } from "./common";
+import { runSteps, type KitSteps } from "../steps";
+import { Pacer } from "../plateau/common";
+import { flatNormalsSteps } from "../features/common";
 
 /**
  * Black lava field: a faceted basalt crust draped over the terrain inside
@@ -24,6 +27,8 @@ export type LavaFieldSpec = {
   /** Paths to keep clear (roads crossing the field) and their half-width. */
   keepClear?: PathXZ[];
   clearance?: number;
+  /** Distance (m) to the nearest road's edge: crust, boulders and shrubs all stay off it. */
+  roadDistance?: (x: number, z: number) => number;
 };
 
 const BASALT = ["#353230", "#45403b", "#2a2827"].map((c) => new THREE.Color(c));
@@ -124,6 +129,12 @@ function pathDistanceIndex(path: PathXZ, closed: boolean, cap: number, G = 24) {
 const FAR_OUT = -40;
 
 export function buildLavaField(ctx: SiteContext, spec: LavaFieldSpec): KitBuild {
+  return runSteps(lavaFieldSteps(ctx, spec));
+}
+
+/** `buildLavaField`, sliced (mainland/steps.ts): yields every ~1 ms of work. */
+export function* lavaFieldSteps(ctx: SiteContext, spec: LavaFieldSpec): KitSteps<KitBuild> {
+  const pace = new Pacer(1);
   const poly = spec.polygon;
   const cell = spec.cell ?? 3;
   const rng = rngFor(ctx.seed, 71);
@@ -145,13 +156,15 @@ export function buildLavaField(ctx: SiteContext, spec: LavaFieldSpec): KitBuild 
     const d = polyDist(x, z) * (pointInPolygon(x, z, poly) ? 1 : -1);
     let c = Infinity;
     for (const p of clear) c = Math.min(c, distToPath(x, z, p) - clearance);
+    if (spec.roadDistance) c = Math.min(c, spec.roadDistance(x, z) - clearance);
     return Math.min(d + (fbm(x / 38, z / 38, seed) - 0.5) * 36, c);
   };
   const D = new Float32Array(nx * nz);
   const Y = new Float32Array(nx * nz);
   /** Terrain height at the grid points (sampled once). */
   const H = new Float64Array(nx * nz);
-  for (let j = 0; j < nz; j++)
+  for (let j = 0; j < nz; j++) {
+    yield* pace.tick();
     for (let i = 0; i < nx; i++) {
       const x = X(i);
       const z = Z(j);
@@ -166,11 +179,13 @@ export function buildLavaField(ctx: SiteContext, spec: LavaFieldSpec): KitBuild 
       H[j * nx + i] = ctx.heightAt(x, z);
       Y[j * nx + i] = H[j * nx + i] + 0.12 + edge * (rope * 0.7 + swell * 2.2);
     }
+  }
 
   // Per-vertex colours (smooth patches) on faceted geometry.
   const VC = new Float32Array(nx * nz * 3);
   const c = new THREE.Color();
-  for (let j = 0; j < nz; j++)
+  for (let j = 0; j < nz; j++) {
+    yield* pace.tick();
     for (let i = 0; i < nx; i++) {
       const k = j * nx + i;
       const x = X(i);
@@ -189,6 +204,7 @@ export function buildLavaField(ctx: SiteContext, spec: LavaFieldSpec): KitBuild 
       VC.set([c.r, c.g, c.b], k * 3);
       if (d < 0) Y[k] = H[k] + 0.04;
     }
+  }
   const soup = new Soup();
   type CV = { p: THREE.Vector3; c: THREE.Color; d: number };
   const cv = (idx: number): CV => ({
@@ -196,7 +212,8 @@ export function buildLavaField(ctx: SiteContext, spec: LavaFieldSpec): KitBuild 
     c: new THREE.Color().fromArray(VC, idx * 3),
     d: D[idx],
   });
-  for (let j = 0; j < nz - 1; j++)
+  for (let j = 0; j < nz - 1; j++) {
+    yield* pace.tick();
     for (let i = 0; i < nx - 1; i++) {
       const k = j * nx + i;
       const quads: [number, number, number][] = (i + j) % 2 ? [[k, k + nx, k + 1], [k + 1, k + nx, k + nx + 1]] : [[k, k + nx, k + nx + 1], [k, k + nx + 1, k + 1]];
@@ -224,7 +241,21 @@ export function buildLavaField(ctx: SiteContext, spec: LavaFieldSpec): KitBuild 
         for (let q = 1; q < out.length - 1; q++) soup.tri(out[0].p, out[q].p, out[q + 1].p, 0, out[0].c, out[q].c, out[q + 1].c);
       }
     }
-  const parts: Geo[] = [soup.geometry()];
+  }
+  yield;
+  // Soup.geometry(), with the flat normals worked out in slices.
+  const crust = new THREE.BufferGeometry();
+  const cpos = new Float32Array(soup.pos);
+  yield;
+  crust.setAttribute("position", new THREE.BufferAttribute(cpos, 3));
+  crust.setAttribute("color", new THREE.Float32BufferAttribute(soup.col, 3));
+  crust.setAttribute("aMortar", new THREE.Float32BufferAttribute(soup.mor, 1));
+  yield;
+  const cnrm = new Float32Array(cpos.length);
+  yield* flatNormalsSteps(cpos, cnrm);
+  crust.setAttribute("normal", new THREE.BufferAttribute(cnrm, 3));
+  const parts: Geo[] = [crust];
+  yield;
 
   // Boulders + pinnacles.
   const area = polygonArea(poly);
@@ -244,9 +275,10 @@ export function buildLavaField(ctx: SiteContext, spec: LavaFieldSpec): KitBuild 
     g.setAttribute("color", new THREE.BufferAttribute(col, 3));
     return g;
   };
-  const place = (count: number, fn: (x: number, z: number, y: number, k: number) => void, minD: number) => {
+  const place = function* (count: number, fn: (x: number, z: number, y: number, k: number) => void, minD: number): KitSteps<void> {
     let placed = 0;
     for (let t = 0; t < count * 8 && placed < count; t++) {
+      yield* pace.tick();
       const x = b.minX + rng() * (b.maxX - b.minX);
       const z = b.minZ + rng() * (b.maxZ - b.minZ);
       const i = Math.round((x - X(0)) / cell);
@@ -257,8 +289,8 @@ export function buildLavaField(ctx: SiteContext, spec: LavaFieldSpec): KitBuild 
       fn(x, z, Y[j * nx + i], placed);
       placed++;
     }
-  };
-  place(
+  }
+  yield* place(
     nB,
     (x, z, y) => {
       const s = 0.5 + Math.pow(rng(), 2.2) * 2.6;
@@ -271,7 +303,7 @@ export function buildLavaField(ctx: SiteContext, spec: LavaFieldSpec): KitBuild 
     },
     3
   );
-  place(
+  yield* place(
     Math.max(2, Math.round(nB / 40)),
     (x, z, y) => {
       const h = 4 + rng() * 5;
@@ -290,7 +322,8 @@ export function buildLavaField(ctx: SiteContext, spec: LavaFieldSpec): KitBuild 
     14
   );
   for (const p of protos) p.dispose();
-  const mesh = new THREE.Mesh(mergeVC(parts), bakedMaterial());
+  yield;
+  const mesh = new THREE.Mesh(yield* mergeVCSteps(parts), bakedMaterial());
   mesh.castShadow = true;
   mesh.receiveShadow = true;
   mesh.name = "lava-crust";
@@ -299,7 +332,7 @@ export function buildLavaField(ctx: SiteContext, spec: LavaFieldSpec): KitBuild 
   // Shrubs (instanced, swaying a little).
   const nS = Math.round((area / 10000) * (spec.shrubsPerHa ?? 15));
   const spots: THREE.Matrix4[] = [];
-  place(
+  yield* place(
     nS,
     (x, z, y) => {
       const s = 0.7 + rng() * 0.8;

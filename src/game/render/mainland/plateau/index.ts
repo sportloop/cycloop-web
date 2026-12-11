@@ -7,7 +7,7 @@ export { STRADE_FRINGE, buildStradeDressing, stradeRibbonGeometry, stradeRoadMat
 export type { StradeDressingBuild, StradeDressingSpec, StradeMaterialOptions, StradeRibbonOptions, StradeSectorSpec } from "./strade";
 export { buildVillage } from "./village";
 export type { VillageBuild, VillageSpec, VillageStyle } from "./village";
-export { buildAirfield } from "./airfield";
+export { airfieldSteps, buildAirfield } from "./airfield";
 export type { AirfieldBuild, AirfieldSpec } from "./airfield";
 export { buildLevelCrossing } from "./crossing";
 export type { CrossingState, LevelCrossingBuild, LevelCrossingSpec } from "./crossing";

@@ -8,6 +8,8 @@ import type * as THREE from "three";
 export type SiteContext = {
   /** Final (carved) terrain height in world space. */
   heightAt: (x: number, z: number) => number;
+  /** Distance (m) to the edge of the nearest road (negative on it) — any road, not just the kit's own. */
+  roadDistance?: (x: number, z: number) => number;
   /** Deterministic seed for this site. */
   seed: number;
 };

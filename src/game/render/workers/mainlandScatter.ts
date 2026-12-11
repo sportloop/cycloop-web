@@ -163,8 +163,12 @@ export function createMainlandScatter(world: World, SHAPE: ShapeTable) {
     if (cover.farm > 0.5) {
       const f = fieldAt(x, z, cover.kind);
       if (f.use === "pasture") field = "pasture";
-      else if (f.edge > FIELD_LOOKS[f.use].headland) return null;
+      else if (f.use === "lavender" || f.use === "sunflower" || f.edge > FIELD_LOOKS[f.use].headland) return null;
       else field = "edge";
+    } else if (cover.farm > 0.02) {
+      // Fringe of a crop cell (trimmed by a bank or the river): the rows may still run here.
+      const f = fieldAt(x, z, cover.kind);
+      if (f.use === "lavender" || f.use === "sunflower") return null;
     }
     return { h, slope, field, Z: Z as MainlandZones };
   };
@@ -211,7 +215,8 @@ export function createMainlandScatter(world: World, SHAPE: ShapeTable) {
         if (!roadClear(x, z, size)) continue;
         const stand = stands(x / 130, z / 130);
         let id: SpeciesId;
-        if (zn.volcR < 5200 && h > 80) id = stand > 0.45 ? "birch" : roll < 0.03 ? "birch" : "pine";
+        if (zn.forest > 0.5) id = stand > 0.5 ? (m > 0.3 ? "birchGold" : "birch") : roll < 0.02 ? "birch" : "pine";
+        else if (zn.volcR < 5200 && h > 80) id = stand > 0.45 ? "birch" : roll < 0.03 ? "birch" : "pine";
         else if (zn.plateau > 0.4) id = m > 0 ? "cypress" : "olive";
         else if (zn.valley > 0.4) id = m > 0.2 || stand > 0.35 ? "birch" : stand < -0.45 ? "maple" : "broadleaf";
         else if (stand > 0.45) id = "birch";

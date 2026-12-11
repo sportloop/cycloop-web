@@ -229,6 +229,14 @@ class GradeLine {
     this.e = model(x, z);
     return this;
   }
+  /** A corner at a fixed offset from the summit. */
+  off(dx: number, dz: number, r: number) {
+    const [x, z] = offSummit(dx, dz);
+    this.turns.push({ kind: "corner", x, z, r });
+    this.last = [x, z];
+    this.e = model(x, z);
+    return this;
+  }
   /**
    * A stack of `n` hairpins alternating either side of bearing `deg`, `span`
    * m out (first on side `first`: +1 = clockwise), legs at grade `g`;
@@ -251,18 +259,67 @@ class GradeLine {
   }
 }
 
-/** Where the road summit sits (crater rim, west side) and the Wf foot. */
-export const SUMMIT_BEARING = 176;
-export const SUMMIT: XZ = polar(SUMMIT_BEARING, 300);
+/** World point at (dx, dz) from the summit (the crater's centre). */
+export const offSummit = (dx: number, dz: number): XZ => [SX + dx, SZ + dz];
+
 /**
- * Flat sites by the summit road: the summit plaza (café, viewpoint) just
- * outside the rim, west of the road, at road level; the observatory on the
- * north-west rim above the final ramp. Radius / blend in m.
+ * The summit plateau: a broad shelf cut into the crater's west rim. The climb
+ * tops out at its north end (the KOM line), the road sweeps across to the rim
+ * viewpoint, along the crater and round the south end, and drops off the
+ * south-west corner onto the back road. Shape: a chain of discs ([dx, dz,
+ * radius] from the summit, radii interpolated between them). Its level
+ * (`plateauY`) is a very shallow dome, so the road over it rolls at 0–3%.
  */
-export const ASHCROWN_SITES = {
-  plaza: { at: polar(SUMMIT_BEARING + 2, 348), r: 21, blend: 22 },
-  observatory: { at: polar(-146, 292), r: 15, blend: 26 },
+export const PLATEAU = {
+  spine: [
+    [-396, -214, 44],
+    [-372, -128, 78],
+    [-353, -55, 99],
+    [-358, 30, 99],
+    [-366, 118, 84],
+  ] as const,
+  top: 1444,
+  /** The dome: `drop` m lower `reach` m along z from its crown (at dz = `crown`). */
+  crown: 20,
+  drop: 4.2,
+  reach: 235,
 };
+
+/** Road-surface level (m) of the plateau at (x, z). */
+export const plateauY = (_x: number, z: number) => PLATEAU.top - PLATEAU.drop * ((z - SZ - PLATEAU.crown) / PLATEAU.reach) ** 2;
+
+/** Signed distance (m) from (x, z) to the plateau's edge (negative on it). */
+export function plateauDistance(x: number, z: number) {
+  const px = x - SX;
+  const pz = z - SZ;
+  let best = Infinity;
+  const S = PLATEAU.spine;
+  for (let i = 0; i + 1 < S.length; i += 1) {
+    const [ax, az, ar] = S[i];
+    const [bx, bz, br] = S[i + 1];
+    const t = clamp(((px - ax) * (bx - ax) + (pz - az) * (bz - az)) / ((bx - ax) ** 2 + (bz - az) ** 2), 0, 1);
+    best = Math.min(best, Math.hypot(ax + (bx - ax) * t - px, az + (bz - az) * t - pz) - (ar + (br - ar) * t));
+  }
+  return best;
+}
+
+/** The plateau road's corners (dx, dz from the summit, radius): in off the climb, the crater rim, the south end; then the first descent bend. */
+const PLATEAU_ROAD = {
+  entry: [-442, -150, 62],
+  rim: [-276, -74, 58],
+  view: [-291, 20, 260],
+  south: [-284, 148, 62],
+  exit: [-446, 168, 46],
+} as const;
+/** Where the climb's road hands over to the back road: on the straight between the last two plateau bends (m past the `south` corner). */
+const JOINT_AT = 78;
+/** The summit joint: the plateau's end, where the descent starts (the back road's KOM line). */
+export const SUMMIT: XZ = (() => {
+  const [ax, az] = PLATEAU_ROAD.south;
+  const [bx, bz] = PLATEAU_ROAD.exit;
+  const l = Math.hypot(bx - ax, bz - az);
+  return offSummit(ax + ((bx - ax) / l) * JOINT_AT, az + ((bz - az) / l) * JOINT_AT);
+})();
 /** Wf: the west foot (map node, docs/cycloopia-map.py), where the Hollowpine stone bridge will land. */
 export const WF: XZ = [-1013, -13448];
 /** The link's end on the Hollowpine road (west road, V → A). */
@@ -289,9 +346,11 @@ function climbTurns(): PlanTurn[] {
       .corner(-102, 0.08, 420)
       // Stack 2: nine hairpins up the north-west flank.
       .stack(-128, 9, 190, 0.095, 1, R, 0.85)
-      // Final ramp round onto the west rim.
-      .corner(-160, 0.09, 160)
-      .corner(-180, 0.09, 140)
+      // The final ramp, straight to the KOM line, then the sweep across the plateau.
+      .off(...PLATEAU_ROAD.entry)
+      .off(...PLATEAU_ROAD.rim)
+      .off(...PLATEAU_ROAD.view)
+      .off(...PLATEAU_ROAD.south)
       .end(SUMMIT)
   );
 }
@@ -300,8 +359,9 @@ export function backTurns(): PlanTurn[] {
   const R = HAIRPIN_R.back;
   return (
     new GradeLine(SUMMIT, -1)
-      // Off the rim to the south-west and down a ladder of tight hairpins through the scree and scrub.
-      .stack(150, 10, 110, 0.115, 1, R, 1.5)
+      // Off the plateau's corner and down a ladder of tight hairpins through the scree and scrub.
+      .off(...PLATEAU_ROAD.exit)
+      .stack(150, 9, 116, 0.115, -1, R, 1.45)
       // Into the forest: a second, wider ladder of long legs down the west flank.
       .corner(160, 0.11, 200)
       .stack(170, 9, 400, 0.11, 1, R)
@@ -349,7 +409,8 @@ export type AshcrownPlan = {
   /** No segment after this vertex (unused: the chain is continuous). */
   breakAfter: Uint8Array;
   hairpins: AshcrownHairpin[];
-  /** Vertex of the summit and of Wf. */
+  /** Vertex of the climb's KOM line (the plateau's start), of the summit joint (its end) and of Wf. */
+  kom: number;
   summit: number;
   wf: number;
   bounds: { minX: number; maxX: number; minZ: number; maxZ: number };
@@ -358,6 +419,11 @@ export type AshcrownPlan = {
   /** The hillside under each vertex before grading (filled by `design`). */
   ground?: Float32Array;
 };
+
+/** Plan vertices (≤ 4 m) the KOM line sits before the first plateau bend. */
+const KOM_BACK = 3;
+/** Distance (m) over which the grade eases off towards the plateau (either side). */
+const EASE = 120;
 
 let cached: AshcrownPlan | null = null;
 
@@ -377,6 +443,8 @@ export function ashcrownPlan(): AshcrownPlan {
   const hp: number[] = [];
   const hairpins: AshcrownHairpin[] = [];
   const marks: number[] = [];
+  // The KOM line: where the final ramp reaches the first plateau bend (the climb's fourth bend from its end).
+  const kom = parts[0].turns[parts[0].turns.length - 4].i0 - KOM_BACK;
   parts.forEach((p, k) => {
     const off = xs.length ? xs.length - 1 : 0;
     p.xs.forEach((x, i) => {
@@ -429,6 +497,7 @@ export function ashcrownPlan(): AshcrownPlan {
     fade,
     breakAfter: new Uint8Array(n),
     hairpins,
+    kom,
     summit: marks[0],
     wf: marks[1],
     bounds: { minX, maxX, minZ, maxZ },
@@ -450,7 +519,8 @@ export function ashcrownPlan(): AshcrownPlan {
 
 /**
  * Elevation profile: the hillside along the line (smoothed), pulled into the
- * grade limits — up all the way to the summit, down all the way to Wf, rolling
+ * grade limits — up all the way to the KOM line, level with the plateau across
+ * it (`plateauY`; the limits ease off towards it), down all the way to Wf, rolling
  * on the link — by alternating a pull towards the ground with forward /
  * backward grade clamps (the last pass is forward, so the limits hold exactly).
  */
@@ -477,32 +547,39 @@ function fitProfile(p: Omit<AshcrownPlan, "design">, base: (x: number, z: number
     const pt = p.part[i];
     const h = p.hairpin[i] || p.hairpin[i + 1];
     if (pt === PART.climb) {
+      const ease = clamp((p.cum[p.kom] - p.cum[i]) / EASE, 0, 1);
       lo[i] = p.cum[i] < 400 ? -0.01 : GRADES.climb.min;
       // Out of the junction at V gently (the mouth is flat).
-      hi[i] = h ? GRADES.climb.hairpin : p.cum[i] < 250 ? 0.055 : GRADES.climb.max;
+      hi[i] = h ? GRADES.climb.hairpin : p.cum[i] < 250 ? 0.055 : 0.035 + (GRADES.climb.max - 0.035) * ease;
     } else if (pt === PART.back) {
-      lo[i] = -(h ? GRADES.back.hairpin : GRADES.back.max);
-      hi[i] = -GRADES.back.min;
+      const ease = clamp((p.cum[i] - p.cum[p.summit]) / EASE, 0, 1);
+      lo[i] = -(h ? GRADES.back.hairpin : 0.02 + (GRADES.back.max - 0.02) * ease);
+      hi[i] = -Math.min(GRADES.back.min, 0.005 + 0.02 * ease);
     } else {
       lo[i] = -GRADES.link.max;
       hi[i] = GRADES.link.max;
     }
   }
   const y = Float64Array.from(sm);
+  // Across the plateau the road lies on it.
+  const pinned = (i: number) => i >= p.kom && i <= p.summit;
+  for (let i = p.kom; i <= p.summit; i += 1) sm[i] = y[i] = plateauY(p.xs[i], p.zs[i]);
   const y0 = ground[0];
   const yN = ground[n - 1];
   const fwd = () => {
     y[0] = y0;
     for (let i = 1; i < n; i += 1) {
       const ds = p.cum[i] - p.cum[i - 1];
-      y[i] = clamp(y[i], y[i - 1] + lo[i - 1] * ds, y[i - 1] + hi[i - 1] * ds);
+      if (pinned(i)) y[i] = sm[i];
+      else y[i] = clamp(y[i], y[i - 1] + lo[i - 1] * ds, y[i - 1] + hi[i - 1] * ds);
     }
   };
   const bwd = () => {
     y[n - 1] = yN;
     for (let i = n - 2; i >= 0; i -= 1) {
       const ds = p.cum[i + 1] - p.cum[i];
-      y[i] = clamp(y[i], y[i + 1] - hi[i] * ds, y[i + 1] - lo[i] * ds);
+      if (pinned(i)) y[i] = sm[i];
+      else y[i] = clamp(y[i], y[i + 1] - hi[i] * ds, y[i + 1] - lo[i] * ds);
     }
   };
   for (let it = 0; it < 40; it += 1) {
@@ -514,7 +591,18 @@ function fitProfile(p: Omit<AshcrownPlan, "design">, base: (x: number, z: number
   for (let pass = 0; pass < 2; pass += 1) {
     const c = Float64Array.from(y);
     for (let i = 2; i < n - 2; i += 1) y[i] = (c[i - 2] + c[i - 1] + c[i] + c[i + 1] + c[i + 2]) / 5;
+    bwd();
     fwd();
   }
   return { y: Float32Array.from(y), ground: Float32Array.from(ground) };
+}
+
+/**
+ * Whether a spot is on the paved inside of one of Ashcrown's hairpins, given
+ * its distance from the road's edge (the apron is built by
+ * render/mainland/ashcrown/road.ts). `reach`: how far round the hairpin to look.
+ */
+export function onHairpinApron(x: number, z: number, edgeDistance: number, reach = 16): boolean {
+  if (edgeDistance >= 4.3) return false;
+  return ashcrownPlan().hairpins.some((h) => Math.hypot(h.x - x, h.z - z) < h.r + reach);
 }

@@ -51,6 +51,8 @@ export type RoadSection = {
    * the terrain isn't graded under it.
    */
   hidden?: boolean;
+  /** Cliff / ledge road: the terrain is graded only under the road bed + `LEDGE_MARGIN` (see `RouteRoad.ledge`). */
+  ledge?: boolean;
 };
 
 export type RouteRoadSpec = {
@@ -85,6 +87,24 @@ export type RouteRoadSpec = {
    * the road's banking (`RouteRoad.bank`).
    */
   surfaceAt?: (x: number, z: number) => number | null;
+  /**
+   * Cliff / ledge stretches (true where the road runs on a ledge): grading
+   * there is limited to the road bed + `LEDGE_MARGIN`, so a cliff beside the
+   * road stays a cliff instead of being cut back into a long grassy slope.
+   */
+  ledgeAt?: (x: number, z: number) => boolean;
+  /**
+   * Along-track level where `surfaceAt`'s banking would otherwise read as
+   * grade (the velodrome: the inner edge's height), null elsewhere. Routes
+   * take their grade from it there (`RouteRoad.level`).
+   */
+  levelAt?: (x: number, z: number) => number | null;
+  /**
+   * Stretches ridden on another surface than the style's (a kit draws it —
+   * e.g. the crit's cobbled pavé on an asphalt loop): the surface at (x, z),
+   * or null for the style's own. Rolling resistance + rumble follow it.
+   */
+  surfaceOverride?: (x: number, z: number) => SurfaceKind | null;
 };
 
 /** A built road: an open centreline sampled every `step` m. */
@@ -108,6 +128,12 @@ export type RouteRoad = {
   hidden?: boolean;
   /** Cross slope per sample (rise per metre to the right of the road's direction); absent = flat. */
   bank?: Float32Array;
+  /** Runs (m along this road) ridden on another surface than `surface` (see `RouteRoadSpec.surfaceOverride`). */
+  surfaceRuns?: { from: number; to: number; surface: SurfaceKind }[];
+  /** Along-track level per sample with banking taken out (NaN where the elevation's own grade holds; see `RouteRoadSpec.levelAt`). */
+  level?: Float32Array;
+  /** Per sample 0..1: how far grading is narrowed to the road bed + `LEDGE_MARGIN` (cliff / ledge roads); absent = normal grading. */
+  ledge?: Float32Array;
   count: number;
   length: number;
   xs: Float32Array;
@@ -153,16 +179,16 @@ export const NORTH_ROAD = "north-road";
 export const JUNCTIONS = {
   /** Coast road east of the village → harbour front. */
   harbourEast: 702,
-  /** Harbour front back up onto the loop below the west ridge. */
+  /** Harbour front back up onto the loop below the west ridge (crossroads with the farm gravel's end). */
   harbourWest: 5900,
   /** The orchard farm's lane (estate lane at 1536.7) → farm gravel. */
   gravelEast: 1536.67,
-  /** Farm gravel down a village side street. */
-  gravelWest: 6330,
+  /** Farm gravel down off the west ridge onto the loop, opposite the harbour front (crossroads). */
+  gravelWest: 5900,
   /** The hill farm's lane off the descent (estate lane at 4444.8) → north road. */
   northValley: 4444.83,
-  /** The east-coast farm lane (estate lane at 1783.4) → north road's end. */
-  northEast: 1783.42,
+  /** North road's end: down the east coast onto the loop opposite the farm gravel's start (crossroads). */
+  northEast: 1536.67,
 } as const;
 
 export const ROUTE_ROAD_SPECS: RouteRoadSpec[] = [
@@ -250,9 +276,8 @@ export const ROUTE_ROAD_SPECS: RouteRoadSpec[] = [
       [-538.4, 194.2],
       [-620, 270],
       [-650, 380],
-      [-570, 480],
-      [-490, 590],
-      [-440, 680],
+      [-690, 440],
+      [-735, 490],
     ],
     minElevation: 3,
     maxGrade: 0.15,
@@ -292,8 +317,9 @@ export const ROUTE_ROAD_SPECS: RouteRoadSpec[] = [
       [1150, -420],
       [1160, -220],
       [1158, -60],
-      [1120, 62.8],
-      [1060, 74.2],
+      [1150, 100],
+      [1125, 235],
+      [1086, 343],
     ],
     minElevation: 3,
     maxGrade: 0.1,
@@ -441,6 +467,10 @@ export function buildRouteRoads(
     const to = resolve(spec.to, spec.id);
     const road = spec.closed ? buildClosedRoad(spec, naturalHeight) : buildRoad(spec, naturalHeight, lookup, from, to);
     const parts = spec.sections?.length ? cutSections(spec, road.road, road.marks) : [road.road];
+    parts.forEach((r, k) => {
+      markLedge(r, spec.ledgeAt, !!spec.sections?.[k]?.ledge);
+      markSurfaceRuns(r, spec.surfaceOverride);
+    });
     for (const r of parts) {
       built.roads.push(r);
       built.byId.set(r.id, r);
@@ -448,6 +478,51 @@ export function buildRouteRoads(
     if (spec.sections?.length) built.chains.set(spec.id, parts);
   }
   return built.roads;
+}
+
+/** Fill `road.surfaceRuns` from a spec's `surfaceOverride`. */
+function markSurfaceRuns(road: RouteRoad, at: RouteRoadSpec["surfaceOverride"]) {
+  if (!at) return;
+  const runs: NonNullable<RouteRoad["surfaceRuns"]> = [];
+  let cur: (typeof runs)[number] | null = null;
+  for (let i = 0; i < road.count; i += 1) {
+    const k = at(road.xs[i], road.zs[i]);
+    const s = i * ROAD_STEP;
+    if (cur && k === cur.surface) cur.to = s;
+    else {
+      cur = k && k !== road.surface ? { from: s, to: s, surface: k } : null;
+      if (cur) runs.push(cur);
+    }
+  }
+  if (runs.length) road.surfaceRuns = runs;
+}
+
+/** Flat margin (m) graded beside a ledge road's edge before the (near-vertical) cut / fill. */
+export const LEDGE_MARGIN = 2;
+
+/** Fill `road.ledge` from a spec's `ledgeAt` / a section's `ledge` flag, eased in / out over ~24 m. */
+function markLedge(road: RouteRoad, ledgeAt: RouteRoadSpec["ledgeAt"], whole: boolean) {
+  if (!ledgeAt && !whole) return;
+  const n = road.count;
+  const raw = new Float32Array(n);
+  let any = false;
+  for (let i = 0; i < n; i += 1) if ((raw[i] = whole || ledgeAt!(road.xs[i], road.zs[i]) ? 1 : 0)) any = true;
+  if (!any) return;
+  // Box blur (±12 m) so the cut narrows gradually rather than stepping.
+  const r = Math.round(12 / ROAD_STEP);
+  const out = new Float32Array(n);
+  for (let i = 0; i < n; i += 1) {
+    let a = 0;
+    let c = 0;
+    for (let k = i - r; k <= i + r; k += 1) {
+      const j = road.closed ? ((k % n) + n) % n : k;
+      if (j < 0 || j >= n) continue;
+      a += raw[j];
+      c += 1;
+    }
+    out[i] = whole ? 1 : a / c;
+  }
+  road.ledge = out;
 }
 
 /** Close the profile with a gradient cap (raise-only when `raiseOnly`). */
@@ -606,6 +681,7 @@ function buildRoad(
     ys[i] = Math.max(minE, ys[i]);
   }
   const bank = pinSurface(spec, xs, zs, ys, txs, tzs);
+  const level = levelOf(spec, xs, zs);
   const road: RouteRoad = {
     id: spec.id,
     name: spec.name,
@@ -618,6 +694,7 @@ function buildRoad(
     bridges: spec.sections ? [] : findBridges(spec, xs, zs, ys, naturalHeight),
     provisional: spec.provisional,
     bank,
+    level,
     count,
     length,
     xs,
@@ -665,6 +742,7 @@ function buildClosedRoad(spec: RouteRoadSpec, naturalHeight: (x: number, z: numb
   ys = circ(circ(circ(ys)));
   gradeCap(ys, (spec.maxGrade ?? 0.12) * ROAD_STEP, true);
   const bank = pinSurface(spec, xs, zs, ys, txs, tzs);
+  const level = levelOf(spec, xs, zs);
   const road: RouteRoad = {
     id: spec.id,
     name: spec.name,
@@ -675,6 +753,7 @@ function buildClosedRoad(spec: RouteRoadSpec, naturalHeight: (x: number, z: numb
     bridges: findBridges(spec, xs, zs, ys, naturalHeight),
     provisional: spec.provisional,
     bank,
+    level,
     count,
     length: count * ROAD_STEP,
     xs,
@@ -714,6 +793,7 @@ function cutSections(spec: RouteRoadSpec, road: RouteRoad, marks: number[]): Rou
       provisional: sec.provisional ?? spec.provisional,
       hidden: sec.hidden,
       bank: road.bank?.slice(i0, i1 + 1),
+      level: road.level?.slice(i0, i1 + 1),
       count,
       length: (count - 1) * ROAD_STEP,
       xs,
@@ -752,6 +832,15 @@ function pinSurface(spec: RouteRoadSpec, xs: Float32Array, zs: Float32Array, ys:
     if (r !== null && l !== null) bank[i] = (r - l) / 4;
   }
   return bank;
+}
+
+/** `spec.levelAt` per sample (NaN where null), or undefined. */
+function levelOf(spec: RouteRoadSpec, xs: Float32Array, zs: Float32Array): Float32Array | undefined {
+  const at = spec.levelAt;
+  if (!at) return undefined;
+  const out = new Float32Array(xs.length);
+  for (let i = 0; i < xs.length; i += 1) out[i] = at(xs[i], zs[i]) ?? NaN;
+  return out;
 }
 
 /** Natural height used by `cutSections` (set per build). */

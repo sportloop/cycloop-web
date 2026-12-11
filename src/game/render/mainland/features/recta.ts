@@ -91,6 +91,7 @@ export function buildRecta(ctx: SiteContext, spec: RectaSpec): KitBuild {
       const off = spec.half + 4.2 + j * 0.4;
       const x = f.x + f.rx * off * side;
       const z = f.z + f.rz * off * side;
+      if (ctx.roadDistance && ctx.roadDistance(x, z) < 2.5) continue;
       const y = ctx.heightAt(x, z) - 0.2;
       const s = 0.88 + 0.16 * hashN(f.s, side * 3.1);
       q.setFromAxisAngle(up, f.s * 1.7 + side);

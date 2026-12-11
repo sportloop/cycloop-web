@@ -3,7 +3,8 @@ import { bakedGlowMaterial } from "../../props/kit";
 import { paint, textGeometry, type Geo } from "../../props/countryside-geo";
 import { toonColor, toonVertexColors } from "../../toon";
 import type { KitBuild, PathXZ, SiteContext } from "../types";
-import { cumulative, finish, masonry, masonryMaterial, mergeVC, pathLength, resample, rngFor, samplePath, Soup, type XZ } from "./common";
+import { runSteps, type KitSteps } from "../steps";
+import { cumulative, finish, masonry, masonryMaterial, mergeVC, mergeVCSteps, pathLength, resample, rngFor, samplePath, Soup, type XZ } from "./common";
 
 /**
  * Old stone railway: multi-arch viaduct, tunnel portal, disused ground track
@@ -116,6 +117,11 @@ function frame(ax: number, az: number, bx: number, bz: number, y: number) {
 // Viaduct
 
 export function buildRailwayViaduct(ctx: SiteContext, spec: ViaductSpec): KitBuild {
+  return runSteps(railwayViaductSteps(ctx, spec));
+}
+
+/** `buildRailwayViaduct`, sliced (mainland/steps.ts): a span per step, then a bounded merge. */
+export function* railwayViaductSteps(ctx: SiteContext, spec: ViaductSpec): KitSteps<KitBuild> {
   const rng = rngFor(ctx.seed, 31);
   const W = spec.width ?? 5.6;
   const span = spec.span ?? 17;
@@ -123,7 +129,14 @@ export function buildRailwayViaduct(ctx: SiteContext, spec: ViaductSpec): KitBui
   const root = new THREE.Group();
   root.name = "viaduct";
   const L = pathLength(path);
-  const n = Math.max(1, Math.round(L / span));
+  // Nudge the span so no pier lands on a road passing under.
+  let n = Math.max(1, Math.round(L / span));
+  if (ctx.roadDistance) {
+    const clearance = (k: number) => Math.min(...resample(path, L / k).map((p) => ctx.roadDistance!(p.x, p.z)));
+    const want = n;
+    for (let j = 0; j <= 14 && clearance(n) < 4; j += 1)
+      for (const k of [want + j, want - j]) if (k > 0 && clearance(k) > clearance(n)) n = k;
+  }
   const st = resample(path, L / n);
   const solid: Geo[] = [];
   const railY = (i: number) => st[i].y ?? ctx.heightAt(st[i].x, st[i].z) + RAIL_ON_GROUND;
@@ -211,6 +224,7 @@ export function buildRailwayViaduct(ctx: SiteContext, spec: ViaductSpec): KitBui
       g.applyMatrix4(m);
       solid.push(g);
     }
+    yield;
   }
   // Abutments: solid wing blocks at both ends running into the hillside.
   for (const end of [0, st.length - 1]) {
@@ -232,7 +246,8 @@ export function buildRailwayViaduct(ctx: SiteContext, spec: ViaductSpec): KitBui
     const m = frame(ax, az, bx, bz, y);
     for (const g of parts) solid.push(g.applyMatrix4(m));
   }
-  const mesh = new THREE.Mesh(mergeVC(solid), masonryMaterial());
+  yield;
+  const mesh = new THREE.Mesh(yield* mergeVCSteps(solid), masonryMaterial());
   mesh.castShadow = true;
   mesh.receiveShadow = true;
   mesh.name = "viaduct-stone";

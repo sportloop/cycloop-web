@@ -101,9 +101,13 @@ export function* marketTownSteps(ctx: SiteContext, spec: MarketTownSpec): KitSte
     return Math.abs(l.u) < W / 2 + pad && Math.abs(l.v) < D / 2 + pad;
   };
 
-  const roads: ResolvedPath[] = spec.roads.map((r) => resolvePath(r, ctx));
+  const roads: ResolvedPath[] = [];
   const corr = new Corridors();
-  for (const r of roads) corr.add(r, half);
+  for (const r of spec.roads) {
+    roads.push(resolvePath(r, ctx));
+    corr.add(roads[roads.length - 1], half);
+    yield;
+  }
   const occ = new Occupancy();
   const baker = new KitBaker(200);
   const windows: WindowQuad[] = [];
@@ -136,6 +140,7 @@ export function* marketTownSteps(ctx: SiteContext, spec: MarketTownSpec): KitSte
     let placed = false;
     for (const e of order) {
       if (placed) break;
+      yield;
       const lim = Math.max(0, e.len / 2 - CH_W / 2 + 4);
       const cands: number[] = [0];
       for (let a = 2; a <= lim; a += 2) cands.push(a, -a);
@@ -153,13 +158,13 @@ export function* marketTownSteps(ctx: SiteContext, spec: MarketTownSpec): KitSte
         placeWindows(ch.windows, m4, ry, 0.5, windows);
         landmark = ch.top.clone().applyMatrix4(m4);
         occ.addRect(c.x, c.z, ry, CH_W, CH_D);
-        // Cypresses either side of the portal.
         placed = true;
         break;
       }
     }
   }
 
+  yield;
   // ------------------------------------------------------------ houses
   let cafeCount = 0;
   const addHouse = (x: number, z: number, ry: number, w: number, d: number, shopChance: number, extra: Partial<House>, tight = false) => {
@@ -261,6 +266,7 @@ export function* marketTownSteps(ctx: SiteContext, spec: MarketTownSpec): KitSte
   // ------------------------------------------------------------ square paving
   const plaza = pavedRect(ctx, cx, cz, yaw, W, D, cobbleRoadMaterial({ anisotropy: spec.anisotropy, style: "plaza" }), 0.04);
   plaza.name = "town-plaza";
+  yield;
 
   // Is a point on the square, clear of roads and other stuff?
   const squareSpot = (x: number, z: number, r: number, margin = 0.6) => inSquare(x, z, -r) && corr.clear(x, z, r, margin) && occ.free(x, z, r, 0.2);
@@ -279,15 +285,18 @@ export function* marketTownSteps(ctx: SiteContext, spec: MarketTownSpec): KitSte
       }
     }
   }
+  yield;
   if (fountain) {
     baker.object(prop("harbour-fountain", rng), fountain.x, yAt(fountain.x, fountain.z) - 0.05, fountain.z, yaw, "solid", 1.9);
     occ.add(fountain.x, fountain.z, 4.2);
+    yield;
     // Plane trees + benches around it.
     for (let k = 0; k < 4; k++) {
       const a = yaw + Math.PI / 4 + (k * Math.PI) / 2;
       const x = fountain.x + Math.cos(a) * 10.5;
       const z = fountain.z + Math.sin(a) * 10.5;
       if (!squareSpot(x, z, 1.6)) continue;
+      yield;
       const g = treeGeo();
       g.rotateY(k * 1.7);
       baker.geo(g, m4.makeTranslation(x, yAt(x, z) - 0.1, z), "solid");
@@ -378,9 +387,10 @@ export function* marketTownSteps(ctx: SiteContext, spec: MarketTownSpec): KitSte
       if (!squareSpot(p.x, p.z, 0.6, 0.4)) continue;
       lamps.push(placeLamp(baker, "village-banner-lamp", rng, p.x, yAt(p.x, p.z), p.z, edgeYaw(e) + Math.PI / 2));
       occ.add(p.x, p.z, 0.6);
+      yield;
     }
   }
-  roads.forEach((road) => {
+  for (const road of roads) {
     let side = 1;
     for (let d = 6; d < road.length; d += 24) {
       const s = samplePath(road, d);
@@ -393,8 +403,9 @@ export function* marketTownSteps(ctx: SiteContext, spec: MarketTownSpec): KitSte
       // Arm (+Z of the prop) reaches over the road.
       lamps.push(placeLamp(baker, "harbour-street-lamp", rng, x, Math.max(s.y, ctx.heightAt(x, z)) + 0.14, z, yawFacing(s.tz * side, -s.tx * side)));
       occ.add(x, z, 0.4);
+      yield;
     }
-  });
+  }
 
   // Pavements along the streets in town (kerbed, pale stone).
   yield;
@@ -409,8 +420,9 @@ export function* marketTownSteps(ctx: SiteContext, spec: MarketTownSpec): KitSte
         cols.push(col.r, col.g, col.b);
       }
     };
-    roads.forEach((road) => {
+    for (const road of roads) {
       for (const side of [-1, 1]) {
+        yield;
         const pos: number[] = [];
         const cols: number[] = [];
         let prev: number[][] | null = null;
@@ -456,8 +468,11 @@ export function* marketTownSteps(ctx: SiteContext, spec: MarketTownSpec): KitSte
         g.computeVertexNormals();
         parts.push(g);
       }
-    });
-    for (const p of parts) baker.geo(p, undefined, "solid", bakedMaterial(), false);
+    }
+    for (const p of parts) {
+      yield;
+      baker.geo(p, undefined, "solid", bakedMaterial(), false);
+    }
   }
   yield;
 
@@ -471,13 +486,9 @@ export function* marketTownSteps(ctx: SiteContext, spec: MarketTownSpec): KitSte
       const fz = Math.cos(h.yaw);
       return new THREE.Vector3(h.x + fx * (h.d / 2 + 0.1), h.y + Math.min(h.floors, 2) * 2.8 + 0.9, h.z + fz * (h.d / 2 + 0.1));
     };
-    const link = (a: House, b: House) => {
-      const r = bunting(anchor(a), anchor(b), BUNT_SETS[phase % BUNT_SETS.length], phase * 0.7);
-      phase += 1;
-      if (!r) return;
-      lines.push(r.line);
-      flags.push(r.flags);
-    };
+    // Pairs first (cheap), then one string of bunting per step.
+    const pairs: [House, House][] = [];
+    const link = (a: House, b: House) => pairs.push([a, b]);
     // Streets: pair houses across the road with similar along-distance.
     roads.forEach((_r, ri) => {
       const L = houses.filter((h) => h.road === ri && h.side === -1);
@@ -520,10 +531,17 @@ export function* marketTownSteps(ctx: SiteContext, spec: MarketTownSpec): KitSte
         link(h, best);
       });
     }
-    if (lines.length) {
-      for (const l of lines) baker.geo(l, undefined, "detail");
-      for (const f of flags) baker.geo(f, undefined, "solid", clothMaterial(), false);
+    for (const [a, b] of pairs) {
+      yield;
+      const r = bunting(anchor(a), anchor(b), BUNT_SETS[phase % BUNT_SETS.length], phase * 0.7);
+      phase += 1;
+      if (!r) continue;
+      lines.push(r.line);
+      flags.push(r.flags);
     }
+    for (const l of lines) baker.geo(l, undefined, "detail");
+    yield;
+    for (const f of flags) baker.geo(f, undefined, "solid", clothMaterial(), false);
   }
 
   // ------------------------------------------------------------ assemble
@@ -531,10 +549,13 @@ export function* marketTownSteps(ctx: SiteContext, spec: MarketTownSpec): KitSte
   const built = yield* baker.buildSteps("market-town");
   const root = built.root;
   root.add(plaza);
+  yield;
   const win = buildWindowGlow(windows, "market-town-windows");
   if (win) root.add(win);
+  yield;
   const lod = kitLod(built, spec.detailFar ?? 170, spec.lodFar ?? 120);
   const stats = meshStats(root);
+  yield;
   // Keep ground cover off the square, the house lots and the furniture.
   yield* keepOutSteps([...occ.items, { x: spec.center.x, z: spec.center.z, r: Math.hypot(W, D) / 2 }]);
   return {

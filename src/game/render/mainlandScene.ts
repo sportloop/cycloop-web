@@ -7,6 +7,9 @@ import type { KitBuild, SiteContext } from "./mainland/types";
 import { kitLamps, mainlandKitFactories, mainlandRouteFurniture, type MainlandKitFactory } from "./mainlandKits";
 import { applyNightLight } from "./night/lightField";
 import type { SystemFactory, WorldSystem } from "./systems";
+import { TREE_SHAPE } from "./flora";
+import { mainlandScatterOf } from "./workers/tasks";
+import { roadDistanceOf } from "./roadClearance";
 import { prepareForDisplay, workQueueOf } from "./workQueue";
 
 /**
@@ -50,7 +53,11 @@ export const createMainlandSystem: SystemFactory = ({ world, scene, routeId }) =
   /** Without a work queue: kits waiting to be built whole. */
   const fallback: { f: MainlandKitFactory; run: () => void }[] = [];
   let seed = 1;
-  const ctx = (): SiteContext => ({ heightAt: world.heightAt, seed: 9000 + seed++ });
+  // Kits stand on the ground as *drawn* (the leaf terrain lattice, as the flora does): the analytic
+  // height can be metres off it on steep slopes, which left rocks and trees hanging in the air.
+  const ground = mainlandScatterOf(world, TREE_SHAPE).surface;
+  const roadDistance = roadDistanceOf(world);
+  const ctx = (): SiteContext => ({ heightAt: ground, roadDistance, seed: 9000 + seed++ });
   const registry: KitLampRegistry = { version: 0, lamps: [] };
   scene.userData[KIT_LAMPS] = registry;
 

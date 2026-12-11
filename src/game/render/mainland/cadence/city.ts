@@ -10,7 +10,7 @@ import { Sink, nightFactor, nightPool, tickPlateau, trs } from "../plateau/commo
 import { buildingFar, buildingNear, type LocalLit } from "./buildings";
 import { cathedral, cityLamp, lampRecord, tram, tramStop } from "./landmarks";
 import { Mesher, type V } from "./mesher";
-import { cityPlan, tileCentre, tileOf, TILE, type CityRoad, type CityPlan } from "./plan";
+import { cityPlanSteps, tileCentre, tileOf, TILE, type CityRoad, type CityPlan } from "./plan";
 
 /**
  * One 500 m tile of Port Cadence's city fabric: the buildings on its lots
@@ -57,7 +57,7 @@ function lampGeo() {
 }
 
 export function* cityTileSteps(ctx: SiteContext, spec: CityTileSpec): KitSteps<CityTileBuild> {
-  const plan = cityPlan(spec.roads, ctx.heightAt, spec.seed);
+  const plan = yield* cityPlanSteps(spec.roads, ctx.heightAt, spec.seed);
   yield;
   const rng = createRng(spec.seed ^ hashKey(spec.tile));
   const baker = new KitBaker(TILE, TILE);

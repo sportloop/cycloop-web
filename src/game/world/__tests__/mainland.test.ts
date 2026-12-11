@@ -33,7 +33,8 @@ describe("mainland", () => {
 
   it("describes every kit site", () => {
     const s = getMainlandSites(world);
-    expect(s.riverCrossings).toHaveLength(3);
+    // Ashcrown Ford, Weir Lane, Market, Mill Lane (Grand Tour lanes), Rivermouth.
+    expect(s.riverCrossings).toHaveLength(5);
     expect(s.castle.climb.length).toBeGreaterThan(700);
     expect(s.castle.climb.avgGrade).toBeGreaterThan(0.07);
     expect(s.castle.climb.maxGrade).toBeLessThan(0.15);

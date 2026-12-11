@@ -303,7 +303,36 @@ const headingOf = (tx: number, tz: number) => Math.atan2(tx, tz);
 
 type Arm = { edge: SignEdge; poly: Poly; end: "start" | "end"; node: string };
 
+/** A sliced computation: `yield`s between bounded pieces of work (~1.5 ms each). */
+export type SignSteps<T> = Generator<void, T, void>;
+
+/** Run a sliced computation to completion. */
+export function drainSteps<T>(steps: SignSteps<T>): T {
+  for (;;) {
+    const r = steps.next();
+    if (r.done) return r.value;
+  }
+}
+
+/** Work clock for sliced loops: `due()` once ~`ms` of work has passed since the last `reset()`. */
+function workClock(ms = 1.5) {
+  const now = () => (typeof performance !== "undefined" ? performance.now() : Date.now());
+  let t = now();
+  return {
+    due: () => now() - t > ms,
+    reset: () => {
+      t = now();
+    },
+  };
+}
+
 export function planSignage(graph: SignGraph, places: SignPlace[], options: SignageOptions = {}): SignagePlan {
+  return drainSteps(planSignageSteps(graph, places, options));
+}
+
+/** `planSignage`, sliced (yields every ~1.5 ms of work; same result). */
+export function* planSignageSteps(graph: SignGraph, places: SignPlace[], options: SignageOptions = {}): SignSteps<SignagePlan> {
+  const clk = workClock();
   const o = { ...DEFAULTS, ...options };
   const include = { direction: true, km: true, place: true, warning: true, ...options.include };
   const radiusOf = (p: SignPlace) => p.radius ?? options.placeRadius?.[p.kind] ?? PLACE_RADIUS[p.kind];
@@ -312,7 +341,14 @@ export function planSignage(graph: SignGraph, places: SignPlace[], options: Sign
 
   const nodes = new Map(graph.nodes.map((n) => [n.id, n]));
   const edges = graph.edges.filter((e) => e.xs.length >= 2);
-  const polys = new Map(edges.map((e) => [e.id, new Poly(e.xs, e.zs, e.ys, false)]));
+  const polys = new Map<string, Poly>();
+  for (const e of edges) {
+    polys.set(e.id, new Poly(e.xs, e.zs, e.ys, false));
+    if (clk.due()) {
+      yield;
+      clk.reset();
+    }
+  }
   const arms = new Map<string, Arm[]>();
   for (const e of edges) {
     for (const end of ["start", "end"] as const) {
@@ -382,15 +418,20 @@ export function planSignage(graph: SignGraph, places: SignPlace[], options: Sign
       }
       return i;
     };
-    const anchors = places.map((p) => {
+    const anchors: ({ edge: SignEdge; s: number; d: number } | null)[] = [];
+    for (const p of places) {
       let best: { edge: SignEdge; s: number; d: number } | null = null;
       for (const e of edges) {
         if (e.noThrough) continue;
         const pr = polys.get(e.id)!.project(p.x, p.z);
         if (!best || pr.d < best.d) best = { edge: e, s: pr.s, d: pr.d };
+        if (clk.due()) {
+          yield;
+          clk.reset();
+        }
       }
-      return best;
-    });
+      anchors.push(best);
+    }
     // Arm ids: per (edge, end), so Dijkstra can label the first arm taken.
     const armIds = new Map<string, number>();
     const armKey = (edge: string, end: "start" | "end") => `${edge}|${end}`;
@@ -419,6 +460,10 @@ export function planSignage(graph: SignGraph, places: SignPlace[], options: Sign
     const placeVerts = places.map((_, pi) => vIndex.get(`p:${pi}`));
 
     for (const j of junctions) {
+      if (clk.due()) {
+        yield;
+        clk.reset();
+      }
       const src = vIndex.get(`n:${j.id}`);
       if (src === undefined) continue;
       // Dijkstra labelling each vertex with the arm leaving the junction.
@@ -542,6 +587,10 @@ export function planSignage(graph: SignGraph, places: SignPlace[], options: Sign
       const poly = polys.get(e.id)!;
       const L = poly.length;
       for (const p of towns) {
+        if (clk.due()) {
+          yield;
+          clk.reset();
+        }
         const r = radiusOf(p);
         const step = 4;
         const xs: number[] = [];
@@ -581,6 +630,10 @@ export function planSignage(graph: SignGraph, places: SignPlace[], options: Sign
   // ---- Warnings ------------------------------------------------------------
   if (include.warning) {
     for (const e of edges) {
+      if (clk.due()) {
+        yield;
+        clk.reset();
+      }
       const poly = polys.get(e.id)!;
       const L = poly.length;
       const half = e.half ?? 4;
@@ -644,6 +697,10 @@ export function planSignage(graph: SignGraph, places: SignPlace[], options: Sign
         }
       }
 
+      if (clk.due()) {
+        yield;
+        clk.reset();
+      }
       // Sharp bends: curvature from headings over a 5 m step.
       if (L > 40) {
         const step = 5;
@@ -715,7 +772,12 @@ export function planSignage(graph: SignGraph, places: SignPlace[], options: Sign
   // ---- Kilometre stones ------------------------------------------------------
   if (include.km) {
     const roads: SignRoad[] = graph.roads ?? edges.map((e) => ({ id: e.id, xs: e.xs, zs: e.zs, ys: e.ys, half: e.half }));
-    roads.forEach((r, ri) => {
+    for (let ri = 0; ri < roads.length; ri += 1) {
+      const r = roads[ri];
+      if (clk.due()) {
+        yield;
+        clk.reset();
+      }
       const poly = new Poly(r.xs, r.zs, r.ys, !!r.closed);
       const L = poly.length;
       const cfg = options.roads?.[r.id];
@@ -750,7 +812,7 @@ export function planSignage(graph: SignGraph, places: SignPlace[], options: Sign
           lines: [ref, label],
         });
       }
-    });
+    }
   }
 
   return { items, junctions };
@@ -796,6 +858,12 @@ export type RoadNetworkSignOptions = {
  * become terminal nodes. Km stones run along the uncut edges.
  */
 export function signGraphFromRoadNetwork(net: RoadNetwork, opts: RoadNetworkSignOptions = {}): SignGraph {
+  return drainSteps(signGraphSteps(net, opts));
+}
+
+/** `signGraphFromRoadNetwork`, sliced (same result). */
+export function* signGraphSteps(net: RoadNetwork, opts: RoadNetworkSignOptions = {}): SignSteps<SignGraph> {
+  const clk = workClock();
   const kinds = new Set<EdgeKind>(opts.kinds ?? ["route", "road", "lane", "gravel"]);
   const ok = (e: { kind: EdgeKind; closed: boolean }) => kinds.has(e.kind) && !e.closed;
   const nodes = new Map<string, SignNode>();
@@ -807,18 +875,29 @@ export function signGraphFromRoadNetwork(net: RoadNetwork, opts: RoadNetworkSign
   };
   for (const t of net.tees) {
     if (!ok(t.parent) || !ok(t.branch)) continue;
+    if (clk.due()) {
+      yield;
+      clk.reset();
+    }
     const L = t.parent.line;
     const pp = new Poly(L.xs, L.zs, undefined, L.closed);
     const [x, z] = pp.pos(t.sParent);
-    const id = addNode(`tee:${t.id}`, x, z);
     if (!cuts.has(t.parent.id)) cuts.set(t.parent.id, []);
-    cuts.get(t.parent.id)!.push({ s: t.sParent, node: id });
+    const list = cuts.get(t.parent.id)!;
+    // Branches either side of the same spot are one crossroads, not two junctions.
+    const shared = list.find((c) => Math.abs(c.s - t.sParent) < 1.5);
+    const id = shared?.node ?? addNode(`tee:${t.id}`, x, z);
+    if (!shared) list.push({ s: t.sParent, node: id });
     ends.set(`${t.branch.id}|${t.attach}`, id);
   }
   const edges: SignEdge[] = [];
   const roads: SignRoad[] = [];
   for (const e of net.edges) {
     if (!ok(e)) continue;
+    if (clk.due()) {
+      yield;
+      clk.reset();
+    }
     const L = e.line;
     const pts = linePoints(L);
     const poly = new Poly(pts.xs, pts.zs, pts.ys, L.closed);
@@ -846,13 +925,18 @@ export function signGraphFromRoadNetwork(net: RoadNetwork, opts: RoadNetworkSign
     } else {
       for (let i = 0; i + 1 < stops.length; i += 1) pieces.push([stops[i].s, stops[i + 1].s, stops[i].node, stops[i + 1].node]);
     }
-    pieces.forEach(([s0, s1, from, to], pi) => {
+    for (let pi = 0; pi < pieces.length; pi += 1) {
+      const [s0, s1, from, to] = pieces[pi];
+      if (clk.due()) {
+        yield;
+        clk.reset();
+      }
       const sl = slice(poly, s0, s1);
       const feats = (opts.features?.[e.id] ?? [])
         .map((f) => ({ ...f, s: unwrap(f.s, s0, len, L.closed) - s0, s1: f.s1 === undefined ? undefined : unwrap(f.s1, s0, len, L.closed) - s0 }))
         .filter((f) => f.s >= 0 && f.s <= s1 - s0);
       edges.push({ id: pieces.length > 1 ? `${e.id}#${pi}` : e.id, from, to, ...sl, ...base, features: feats.length ? feats : undefined });
-    });
+    }
   }
   return { nodes: [...nodes.values()], edges, roads };
 }

@@ -207,3 +207,28 @@ export function observatoryPanel(id: string): PanelSpec {
     },
   };
 }
+
+/** A building's name board: coloured plate, pale rim, name and an optional second line. */
+export function namePanel(id: string, name: string, sub: string | null, bg: string, fg = "#fff6e0"): PanelSpec {
+  return {
+    id,
+    w: 560,
+    h: 120,
+    draw(g, w, h, font) {
+      g.fillStyle = bg;
+      g.fillRect(0, 0, w, h);
+      g.strokeStyle = fg;
+      g.lineWidth = 5;
+      g.strokeRect(9, 9, w - 18, h - 18);
+      g.fillStyle = fg;
+      g.textAlign = "center";
+      g.textBaseline = "middle";
+      g.font = `800 ${Math.round(h * (sub ? 0.42 : 0.5))}px ${font}`;
+      fit(g, name.toUpperCase(), w / 2, h * (sub ? 0.4 : 0.53), w - 50);
+      if (sub) {
+        g.font = `700 ${Math.round(h * 0.18)}px ${font}`;
+        fit(g, sub.toUpperCase(), w / 2, h * 0.77, w - 60);
+      }
+    },
+  };
+}

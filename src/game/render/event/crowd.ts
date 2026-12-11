@@ -1,3 +1,4 @@
+import { onHairpinApron } from "../../world/roads/ashcrownPlan";
 import * as THREE from "three";
 import { createRng, wrap } from "../../core/math";
 import { SEA_LEVEL, WORLD_SEED, type World } from "../../world/island";
@@ -149,6 +150,8 @@ export function layoutSpectators(world: World, layout: EventLayout): { zone: Cro
         const z = s.z + rz * lat * side;
         const near = route.nearest(x, z, zone.near + 1);
         if (near && near.distance < zone.near + widen - 0.4) continue; // other road nearby
+        // Not on a hairpin's paved inside (the outside of the bend is fine).
+        if (onHairpinApron(x, z, world.traffic.edgeDistance(x, z, 6), 3)) continue;
         const y = Math.max(world.heightAt(x, z), s.y - 0.4);
         if (y < SEA_LEVEL + 0.6) continue;
         if (Math.abs(y - s.y) > 3.2) continue; // cliff / cutting wall

@@ -70,7 +70,14 @@ export function createMainlandFlora(world: World) {
   for (const id of ["broadleaf", "pine", "cypress", "olive", "birch", "maple", "bush", "rock", "hedge", "grass", "poppy", "daisy", "cornflower", "reeds"] as SpeciesId[]) {
     for (const lv of floraLevels(spec(id))) warmup.add(new THREE.InstancedMesh(lv.geo, lv.material, 1));
   }
-  const mainland = REGIONS.find((r) => r.id === "mainland")!.bounds;
+  // Mainland + Hollowpine (the streamed, non-Cycloop regions): one bounds over both.
+  const streamedLand = REGIONS.filter((r) => r.streamed && r.id !== "cycloop").map((r) => r.bounds);
+  const mainland = {
+    minX: Math.min(...streamedLand.map((b) => b.minX)),
+    maxX: Math.max(...streamedLand.map((b) => b.maxX)),
+    minZ: Math.min(...streamedLand.map((b) => b.minZ)),
+    maxZ: Math.max(...streamedLand.map((b) => b.maxZ)),
+  };
   const cells = new Map<string, Cell>();
   const coverCells = new Map<string, CoverCell>();
   const tiles = new Map<string, Tile>();

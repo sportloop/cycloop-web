@@ -2,6 +2,8 @@ import { createRng } from "../../../core/math";
 import { DOCKS, MARINA_MOUTH, PROMENADE_X, cadenceWaterAt, velodrome } from "../../../world/roads/cadence";
 import { MARINA } from "../../../world/terrain/cadence";
 import { buildingSpec, type BuildingSpec, type BuildingStyle } from "./buildings";
+import { runSteps, type KitSteps } from "../steps";
+import { Pacer } from "../plateau/common";
 
 /**
  * Port Cadence city plan — computed once per world (deterministic) and
@@ -93,14 +95,33 @@ const inRect = (x: number, z: number, r: { x0: number; x1: number; z0: number; z
 let cached: { key: string; plan: CityPlan } | null = null;
 
 export function cityPlan(roads: CityRoad[], heightAt: (x: number, z: number) => number, seed: number): CityPlan {
-  const key = `${seed}|${roads.length}`;
-  if (cached && cached.key === key) return cached.plan;
-  const plan = makePlan(roads, heightAt, seed);
-  cached = { key, plan };
-  return plan;
+  return runSteps(cityPlanSteps(roads, heightAt, seed));
 }
 
-function makePlan(roads: CityRoad[], heightAt: (x: number, z: number) => number, seed: number): CityPlan {
+/** The plan being worked out in slices (shared by every kit waiting on it). */
+let pending: { key: string; steps: KitSteps<CityPlan> } | null = null;
+
+/**
+ * `cityPlan`, sliced: the first caller's kit works the plan out ~1 ms per
+ * step; other kits needing it meanwhile advance the same build.
+ */
+export function* cityPlanSteps(roads: CityRoad[], heightAt: (x: number, z: number) => number, seed: number): KitSteps<CityPlan> {
+  const key = `${seed}|${roads.length}`;
+  for (;;) {
+    if (cached && cached.key === key) return cached.plan;
+    if (!pending || pending.key !== key) pending = { key, steps: makePlan(roads, heightAt, seed) };
+    const r = pending.steps.next();
+    if (r.done) {
+      cached = { key, plan: r.value };
+      pending = null;
+      return r.value;
+    }
+    yield;
+  }
+}
+
+function* makePlan(roads: CityRoad[], heightAt: (x: number, z: number) => number, seed: number): KitSteps<CityPlan> {
+  const pace = new Pacer(1);
   const rng = createRng(seed);
   const grid = new Uint8Array(NX * NZ);
   const owner = new Int32Array(NX * NZ);
@@ -126,6 +147,7 @@ function makePlan(roads: CityRoad[], heightAt: (x: number, z: number) => number,
     return h > 2.4 && h < CITY_MAX_H;
   };
   for (let j = 0; j < NZ; j += 2) {
+    yield* pace.tick();
     for (let i = 0; i < NX; i += 2) {
       const x = GX0 + (i + 1) * CELL;
       const z = GZ0 + (j + 1) * CELL;
@@ -168,7 +190,10 @@ function makePlan(roads: CityRoad[], heightAt: (x: number, z: number) => number,
       }
     }
   };
-  for (const r of roads) stampRoad(r);
+  for (const r of roads) {
+    yield* pace.tick();
+    stampRoad(r);
+  }
 
   const fillRect = (r: { x0: number; x1: number; z0: number; z1: number }, k: K, onlyFree = true) => {
     for (let z = r.z0 + 1; z < r.z1; z += CELL) {
@@ -194,6 +219,7 @@ function makePlan(roads: CityRoad[], heightAt: (x: number, z: number) => number,
   const PNZ = Math.ceil((NZ * CELL) / PC);
   const par = new Uint8Array(PNX * PNZ);
   for (const r of roads) {
+    yield* pace.tick();
     for (let k = 0; k + 2 < r.xs.length; k += 3) {
       const dx = r.xs[k + 2] - r.xs[k];
       const dz = r.zs[k + 2] - r.zs[k];
@@ -224,6 +250,7 @@ function makePlan(roads: CityRoad[], heightAt: (x: number, z: number) => number,
   for (let z = -8100; z < CITY_ZONE.z1 - 30; z += 108) streetLines.push({ ax: 1, az: 0, c: z });
   const streets: { x0: number; z0: number; x1: number; z1: number; ax: number; az: number }[] = [];
   for (const L of streetLines) {
+    yield* pace.tick();
     const along = L.ax ? [CITY_ZONE.x0, CITY_ZONE.x1] : [CITY_ZONE.z0, CITY_ZONE.z1];
     let run: number[] = [];
     const flush = () => {
@@ -249,6 +276,7 @@ function makePlan(roads: CityRoad[], heightAt: (x: number, z: number) => number,
     flush();
   }
   for (const st of streets) {
+    yield* pace.tick();
     for (let x = st.x0 - (st.az ? 8 : 0); x <= st.x1 + (st.az ? 8 : 0); x += CELL) {
       for (let z = st.z0 - (st.ax ? 8 : 0); z <= st.z1 + (st.ax ? 8 : 0); z += CELL) {
         const i = gi(x + 0.5, z + 0.5);
@@ -364,10 +392,12 @@ function makePlan(roads: CityRoad[], heightAt: (x: number, z: number) => number,
     return out;
   };
   for (const r of roads) {
+    yield* pace.tick();
     const pts = resample(r);
     for (const side of r.side ? [r.side] : ([1, -1] as const)) placeAlong(pts, r.half + r.walk, side, true);
   }
   for (const st of streets) {
+    yield* pace.tick();
     const pts = [
       { x: st.x0, z: st.z0 },
       { x: st.x1, z: st.z1 },
@@ -377,6 +407,7 @@ function makePlan(roads: CityRoad[], heightAt: (x: number, z: number) => number,
 
   // --- Exposed side walls (no neighbour against them) get windows.
   for (const l of lots) {
+    yield* pace.tick();
     const c = Math.cos(l.yaw);
     const s = Math.sin(l.yaw);
     const test = (sx: number) => {
@@ -397,6 +428,7 @@ function makePlan(roads: CityRoad[], heightAt: (x: number, z: number) => number,
   const trees: StreetTree[] = [];
   const lamps: StreetLamp[] = [];
   for (const r of roads) {
+    yield* pace.tick();
     const treeStep = r.id === "cadence-boulevard" ? 11 : r.id === "cadence-stadium-boulevard" ? 13 : r.id === "cadence-crit" ? 0 : r.walk >= 5 ? 17 : 0;
     const lampStep = 34;
     let acc = 0;
@@ -458,6 +490,7 @@ function makePlan(roads: CityRoad[], heightAt: (x: number, z: number) => number,
   const paving: CityPlan["paving"] = [];
   const P = 4;
   for (let z = CITY_ZONE.z0; z < CITY_ZONE.z1; z += P) {
+    yield* pace.tick();
     let start = -1;
     let kind = -1;
     const flush = (xEnd: number) => {

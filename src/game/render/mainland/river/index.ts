@@ -9,7 +9,7 @@
  * - `buildWatermill`  mill with a turning wheel;  `buildWeir` stone weir
  */
 export { buildRiver, riverSteps, type RiverBuild, type RiverDressing, type RiverInfo, type RiverRapids, type RiverSample, type RiverSpec, type RiverWeir, type WeirPlacement } from "./river";
-export { buildTowpath, planTowpath, type CanalPlan, type CanalSpec, type LockPlan, type TowpathBuild, type TowpathPlan, type TowpathSpec } from "./towpath";
+export { buildTowpath, planTowpath, towpathSteps, type CanalPlan, type CanalSpec, type LockPlan, type TowpathBuild, type TowpathPlan, type TowpathSpec } from "./towpath";
 export { bankMaterial, riverWaterMaterial, tickRiverTime, towpathMaterial, RIVER_UNIFORMS, type WaterLook } from "./materials";
 export { buildBridge, buildFootbridge, type BridgeBuild, type BridgeDeck, type BridgeKind, type BridgeSpec, type FootbridgeSpec } from "./bridges";
 export { buildWatermill, buildWeir, type WatermillSpec, type WeirSpec } from "./mill";

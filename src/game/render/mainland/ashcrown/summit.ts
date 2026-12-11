@@ -1,37 +1,98 @@
 import * as THREE from "three";
 import { createRng } from "../../../core/math";
+import { offSummit, plateauDistance } from "../../../world/roads/ashcrownPlan";
 import { createFolk, type FolkSpec } from "../../event/folk";
 import { CrowdAnim } from "../../event/people";
 import { Item } from "../../event/person";
+import { mergeParts, paint } from "../../props/countryside-geo";
+import { clothMaterial } from "../../props/kit";
 import { KitBaker, kitLod, meshStats, type Geo } from "../castle/common";
+import { bikeGeometry, carGeometry } from "../plateau/vehicles";
 import { SignAtlas } from "../signage/atlas";
 import { Mesher, signMaterials } from "../signage/mesher";
+import type { KitSteps } from "../steps";
 import type { KitBuild, SiteContext } from "../types";
-import { cafePanel, komBanner, observatoryPanel, summitPlate } from "./boards";
+import { cafePanel, komBanner, namePanel, observatoryPanel, summitPlate } from "./boards";
+import { bench, cafe, CAFE, CAFE_TABLES, cyclistMonument, flagCloth, flagPole, hotel, HOTEL, kiosk, KIOSK, summitObservatory, telescope, weatherStation } from "./buildings";
 import { sampleAsh, type AshPath } from "./path";
-import { ASH, boulder, cairn, gantryFrame, observatory, puffGeo, railing, summitCafe, summitStone } from "./props";
+import { ASH, boulder, cairn, campervan, gantryFrame, puffGeo, railing, summitStone } from "./props";
 
 /**
- * The top of Mount Ashcrown: the KOM gantry where the climb tops out, the
- * summit stone, the paved plaza with the Crater Café and its viewpoint
- * railing, fans at the line, the observatory on the north-west rim, and the
- * crater itself — a boulder-strewn rim, sulphur-stained floor and steam vents
- * (animated puffs, one instanced mesh).
+ * The top of Mount Ashcrown: the plateau the climb tops out on
+ * (world/roads/ashcrownPlan.ts `PLATEAU`). Riders come over the KOM line at
+ * its north end, pass under the summit gate and sweep across to the crater
+ * rim, with the village on their right — the Grand Hotel and its forecourt of
+ * flags, the Crater Café, the observatory, a car park with campervans and a
+ * team car, the cyclists' monument, a weather mast on the edge — and the
+ * crater viewpoint (railings, telescopes, the summit stone, a souvenir kiosk)
+ * on their left. Round it all the crater itself: a boulder-strewn rim,
+ * sulphur-stained floor, snow in the hollows and steam vents (animated puffs).
+ *
+ * The site plan (`SITE`) is in metres from the crater's centre (+x east, +z
+ * south); every building keeps well over 6 m from the road.
  */
 
 export type AshSummitSpec = {
   path: AshPath;
   /** Crater centre and rim radius (m). */
   crater: { x: number; z: number; rim: number };
-  plaza: { x: number; z: number; r: number };
-  observatory: { x: number; z: number; r: number };
   clearance: (x: number, z: number) => number;
 };
+
+/** Yaw that turns local +Z towards (fx, fz). */
+const facing = (fx: number, fz: number) => Math.atan2(fx, fz);
+
+const SITE = {
+  hotel: { dx: -331, dz: 18, yaw: facing(1, 0) },
+  cafe: { dx: -324, dz: -36, yaw: facing(0.96, -0.28) },
+  observatory: { dx: -356, dz: 96, yaw: facing(0.8, 0.6) },
+  weather: { dx: -428, dz: 22, yaw: facing(0.9, -0.4) },
+  monument: { dx: -311, dz: -66, yaw: facing(0.35, -0.94) },
+  kiosk: { dx: -268.5, dz: 34, yaw: facing(-1, 0) },
+  stone: { dx: -268, dz: -30, yaw: facing(-0.9, -0.45) },
+  /** Car park (centre, size) and the drive in from the road. */
+  parking: { dx: -386, dz: -52, w: 46, d: 24 },
+  drive: [
+    [-385.5, -119.5],
+    [-389, -100],
+    [-390, -64],
+  ] as [number, number][],
+  forecourt: { x0: -319.5, x1: -295.2, z0: -1, z1: 37 },
+  /** Footpaths: car park → hotel → café, hotel → observatory. */
+  paths: [
+    [
+      [-363, -48],
+      [-350, -22],
+      [-336, -10],
+      [-319, 2],
+    ],
+    [
+      [-307, -1],
+      [-309, -16],
+      [-311.5, -32],
+    ],
+    [
+      [-312, 37],
+      [-322, 62],
+      [-337, 88],
+      [-341, 97],
+    ],
+    [
+      [-404, -41],
+      [-414, -18],
+      [-422, 17],
+    ],
+  ] as [number, number][][],
+};
+/** Crater viewpoint terrace along the road (dz range). */
+const VIEW = { z0: -48, z1: 62 };
+/** Summit gate: this far past the KOM line (clear of the race barriers and the finish arch). */
+const GATE = 52;
 
 const PUFFS_PER_VENT = 7;
 const PUFF_LIFE = 7;
 
-export function buildAshcrownSummit(ctx: SiteContext, spec: AshSummitSpec): KitBuild {
+export function* buildAshcrownSummit(ctx: SiteContext, spec: AshSummitSpec): KitSteps<KitBuild> {
   const rng = createRng(ctx.seed * 31 + 11);
   const H = (x: number, z: number) => ctx.heightAt(x, z);
   const P = spec.path;
@@ -43,113 +104,252 @@ export function buildAshcrownSummit(ctx: SiteContext, spec: AshSummitSpec): KitB
   const sc = new THREE.Vector3();
   const pv = new THREE.Vector3();
   const UP = new THREE.Vector3(0, 1, 0);
-  const put = (g: Geo, x: number, y: number, z: number, yaw: number, scale = 1, layer: "solid" | "detail" = "solid") => {
+  const put = (g: Geo, x: number, y: number, z: number, yaw: number, scale = 1, layer: "solid" | "detail" = "solid", material?: THREE.Material) => {
     m4.compose(pv.set(x, y, z), q.setFromAxisAngle(UP, yaw), sc.setScalar(scale));
-    baker.geo(g, m4, layer);
+    baker.geo(g, m4, layer, material);
   };
-  const { crater, plaza } = spec;
+  const { crater } = spec;
+  const line = sampleAsh(P, P.komS);
+  const folk: FolkSpec[] = [];
+  const person = (x: number, z: number, yaw: number, anim: CrowdAnim, item = Item.None, y = H(x, z)) => folk.push({ x, y, z, yaw, anim, item });
+  const cheer = (): [CrowdAnim, Item] => {
+    const r = rng();
+    if (r < 0.3) return [CrowdAnim.Clap, Item.None];
+    if (r < 0.5) return [CrowdAnim.Flag, Item.Flag];
+    if (r < 0.65) return [CrowdAnim.Cowbell, Item.Cowbell];
+    return [r < 0.85 ? CrowdAnim.Wave : CrowdAnim.Jump, Item.None];
+  };
 
-  // --- The line: gantry over the road at the summit -----------------------------------------
-  const top = sampleAsh(P, P.summitS);
-  const across = Math.atan2(top.tx, top.tz); // local +Z along the road
-  const gW = top.half * 2 + 2.6;
-  const gH = 5.4;
-  put(gantryFrame(gW, gH), top.x, top.y - 0.15, top.z, across);
-  // Summit stone just past the line, on the crater side of the road.
-  const rx = -top.tz;
-  const rz = top.tx;
-  const craterSide = Math.sign((crater.x - top.x) * rx + (crater.z - top.z) * rz) || 1;
-  const stoneAt = { x: top.x + rx * craterSide * (top.half + 4.5) + top.tx * 6, z: top.z + rz * craterSide * (top.half + 4.5) + top.tz * 6 };
-  const stoneYaw = Math.atan2(-rx * craterSide, -rz * craterSide); // faces the road
-  put(summitStone(), stoneAt.x, H(stoneAt.x, stoneAt.z) - 0.1, stoneAt.z, stoneYaw);
+  /** A site in world space, its floor at the highest ground under a w × d footprint (the footings fill the rest). */
+  const site = (s: { dx: number; dz: number; yaw: number }, w: number, d: number) => {
+    const [x, z] = offSummit(s.dx, s.dz);
+    const c = Math.cos(s.yaw);
+    const n = Math.sin(s.yaw);
+    const at = (lx: number, lz: number) => ({ x: x + lx * c + lz * n, z: z - lx * n + lz * c });
+    let y = -Infinity;
+    for (const u of [-0.5, 0, 0.5])
+      for (const v of [-0.5, 0, 0.5]) {
+        const p = at(u * w, v * d);
+        y = Math.max(y, H(p.x, p.z));
+      }
+    return { x, y, z, yaw: s.yaw, at };
+  };
 
-  // --- Plaza: paving, café, railing, cairns ----------------------------------------------------
-  {
-    const paving: number[] = [];
-    const colours: number[] = [];
+  // --- Surfaces draped on the ground: car park, forecourt, paths, viewpoint terrace --------------
+  const patch = (grid: [number, number][][], lift: number, colour: (i: number, j: number) => string) => {
+    const pos: number[] = [];
+    const col: number[] = [];
     const c = new THREE.Color();
-    const C = 2;
-    const R = plaza.r - 1;
-    for (let gx = -R; gx < R; gx += C) {
-      for (let gz = -R; gz < R; gz += C) {
-        const x0 = plaza.x + gx;
-        const z0 = plaza.z + gz;
-        if (Math.hypot(gx + C / 2, gz + C / 2) > R) continue;
-        if (spec.clearance(x0 + C / 2, z0 + C / 2) < 0.6) continue;
-        const ys = [H(x0, z0), H(x0 + C, z0), H(x0 + C, z0 + C), H(x0, z0 + C)].map((y) => y + 0.06);
-        c.set((Math.floor(gx / C) + Math.floor(gz / C)) % 2 ? "#b9b0a2" : "#c8bfb0");
-        const v = [
-          [x0, ys[0], z0],
-          [x0, ys[3], z0 + C],
-          [x0 + C, ys[2], z0 + C],
-          [x0, ys[0], z0],
-          [x0 + C, ys[2], z0 + C],
-          [x0 + C, ys[1], z0],
-        ];
-        for (const p of v) {
-          paving.push(p[0], p[1], p[2]);
-          colours.push(c.r, c.g, c.b);
-        }
+    const push = (p: [number, number]) => {
+      pos.push(p[0], H(p[0], p[1]) + lift, p[1]);
+      col.push(c.r, c.g, c.b);
+    };
+    for (let i = 0; i + 1 < grid.length; i += 1)
+      for (let j = 0; j + 1 < grid[i].length; j += 1) {
+        c.set(colour(i, j));
+        const a = grid[i][j];
+        const b = grid[i + 1][j];
+        const d = grid[i + 1][j + 1];
+        const e = grid[i][j + 1];
+        // Facing up whichever way the grid runs.
+        const up = (b[1] - a[1]) * (e[0] - a[0]) - (b[0] - a[0]) * (e[1] - a[1]) > 0;
+        for (const p of up ? [a, b, d, a, d, e] : [a, d, b, a, e, d]) push(p);
       }
-    }
-    if (paving.length) {
-      const g = new THREE.BufferGeometry();
-      g.setAttribute("position", new THREE.Float32BufferAttribute(paving, 3));
-      g.setAttribute("color", new THREE.Float32BufferAttribute(colours, 3));
-      g.computeVertexNormals();
-      baker.geo(g, undefined, "solid", undefined, false);
-    }
-  }
-  // Café on the far side of the plaza from the road, its terrace towards the road.
-  const toRoad = { x: top.x - plaza.x, z: top.z - plaza.z };
-  const tl = Math.hypot(toRoad.x, toRoad.z) || 1;
-  toRoad.x /= tl;
-  toRoad.z /= tl;
-  const cafe = { x: plaza.x - toRoad.x * 7, z: plaza.z - toRoad.z * 7 };
-  const cafeYaw = Math.atan2(toRoad.x, toRoad.z);
-  const cafeY = H(cafe.x, cafe.z);
-  put(summitCafe(), cafe.x, cafeY - 0.2, cafe.z, cafeYaw);
-  // Viewpoint railing: the plaza's outer edge (away from the crater).
+    const g = new THREE.BufferGeometry();
+    g.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
+    g.setAttribute("color", new THREE.Float32BufferAttribute(col, 3));
+    g.computeVertexNormals();
+    baker.geo(g, undefined, "solid", undefined, false);
+  };
+  const rect = (x0: number, x1: number, z0: number, z1: number, cell: number) => {
+    const nx = Math.max(1, Math.round((x1 - x0) / cell));
+    const nz = Math.max(1, Math.round((z1 - z0) / cell));
+    return Array.from({ length: nx + 1 }, (_, i) => Array.from({ length: nz + 1 }, (_, j) => offSummit(x0 + ((x1 - x0) * i) / nx, z0 + ((z1 - z0) * j) / nz)));
+  };
+  /** A strip `w` m wide along a smoothed polyline (offsets from the summit). */
+  const strip = (pts: [number, number][], w: number) => {
+    const curve = new THREE.CatmullRomCurve3(pts.map(([x, z]) => new THREE.Vector3(x, 0, z)));
+    const n = Math.max(2, Math.round(curve.getLength() / 3));
+    return Array.from({ length: n + 1 }, (_, i) => {
+      const p = curve.getPointAt(i / n);
+      const t = curve.getTangentAt(i / n);
+      return [-0.5, 0, 0.5].map((k) => offSummit(p.x - t.z * w * k, p.z + t.x * w * k));
+    });
+  };
+  const checker = (a: string, b: string) => (i: number, j: number) => ((i + j) % 2 ? a : b);
+  const S = SITE;
+  const cafeSite = site(S.cafe, CAFE.w, CAFE.d + CAFE.terrace);
   {
-    const out = Math.atan2(plaza.z - crater.z, plaza.x - crater.x);
-    const pts: THREE.Vector3[] = [];
-    for (let a = -1.1; a <= 1.1001; a += 0.1) {
-      const x = plaza.x + Math.cos(out + a) * (plaza.r - 0.5);
-      const z = plaza.z + Math.sin(out + a) * (plaza.r - 0.5);
-      if (spec.clearance(x, z) < 1) {
-        if (pts.length > 1) baker.geo(railing(pts.splice(0)), undefined, "detail");
-        pts.length = 0;
-        continue;
-      }
-      pts.push(new THREE.Vector3(x, H(x, z), z));
+    const k = S.parking;
+    const [x0, x1, z0, z1] = [k.dx - k.w / 2, k.dx + k.w / 2, k.dz - k.d / 2, k.dz + k.d / 2];
+    patch(strip(S.drive, 6), 0.06, () => "#585b61");
+    patch(rect(x0, x1, z0, z1, 3), 0.09, () => "#5d6066");
+    // Bay lines along both long sides.
+    for (let x = x0 + 1; x <= x1 - 0.9; x += (k.w - 2) / 12) for (const z of [z0, z1 - 6]) patch(rect(x - 0.08, x + 0.08, z + 0.4, z + 5.8, 2.7), 0.12, () => "#e8e6df");
+    for (const p of S.paths) patch(strip(p, 3), 0.07, () => "#a2978a");
+    const f = S.forecourt;
+    patch(rect(f.x0, f.x1, f.z0, f.z1, 2.4), 0.1, checker("#b7aea0", "#bdb4a6"));
+    // Gravel before the café's terrace.
+    {
+      const [x, z] = offSummit(0, 0);
+      const ends = [-8.5, 0, 8.5].map((lx) => cafeSite.at(lx, 14.2)).map((p): [number, number] => [p.x - x, p.z - z]);
+      patch(strip(ends, 5.4), 0.1, () => "#a2978a");
     }
-    if (pts.length > 1) baker.geo(railing(pts), undefined, "detail");
-    // A viewing telescope on a post at the middle of the railing.
-    const tx = plaza.x + Math.cos(out) * (plaza.r - 2);
-    const tz = plaza.z + Math.sin(out) * (plaza.r - 2);
-    const scope = new THREE.CylinderGeometry(0.12, 0.16, 0.7, 8).rotateX(Math.PI / 2 - 0.2).translate(0, 1.35, 0);
-    const post = new THREE.CylinderGeometry(0.06, 0.08, 1.3, 6).translate(0, 0.65, 0);
-    for (const [g, col] of [
-      [scope, "#2c5e8f"],
-      [post, "#555b63"],
-    ] as const) {
-      paintGeo(g, col);
-      put(g, tx, H(tx, tz), tz, Math.atan2(Math.cos(out), Math.sin(out)), 1, "detail");
+    // Viewpoint terrace: from beside the road to the plateau's edge over the crater.
+    const grid: [number, number][][] = [];
+    const rail: THREE.Vector3[] = [];
+    for (let dz = VIEW.z0; dz <= VIEW.z1; dz += 2.75) {
+      let outer = -300;
+      while (plateauDistance(...offSummit(outer, dz)) < -2.5 && outer < -230) outer += 0.25;
+      let inner = outer;
+      while (spec.clearance(...offSummit(inner, dz)) > 1.6 && inner > -300) inner -= 0.25;
+      // Tapered ends.
+      const u = Math.min(1, (dz - VIEW.z0) / 16, (VIEW.z1 - dz) / 16);
+      const o = inner + (outer - inner) * (0.25 + 0.75 * Math.sqrt(Math.max(0, u)));
+      grid.push(Array.from({ length: 8 }, (_, j) => offSummit(inner + ((o - inner) * j) / 7, dz)));
+      const [x, z] = offSummit(o - 0.3, dz);
+      rail.push(new THREE.Vector3(x, H(x, z) - 0.05, z));
     }
+    patch(grid, 0.1, checker("#b4ab9c", "#bbb2a3"));
+    baker.geo(railing(rail));
+    // Telescopes, benches and people along the rail, looking into the crater.
+    rail.forEach((p, i) => {
+      if (i < 4 || i > rail.length - 5) return;
+      if (i % 9 === 4) put(telescope(), p.x - 1, H(p.x - 1, p.z) + 0.1, p.z, Math.PI / 2, 1, "detail");
+      if (i % 9 === 8) put(bench(), p.x - 4, H(p.x - 4, p.z) + 0.1, p.z, Math.PI / 2, 1, "detail");
+      if (i % 4 === 2) person(p.x - 0.9, p.z + rng(), Math.PI / 2 + (rng() - 0.5), rng() < 0.4 ? CrowdAnim.Wave : CrowdAnim.Idle);
+    });
   }
-  // Cairns round the plaza edge.
-  for (let k = 0; k < 5; k += 1) {
-    const a = rng() * Math.PI * 2;
-    const x = plaza.x + Math.cos(a) * (plaza.r + 3 + rng() * 6);
-    const z = plaza.z + Math.sin(a) * (plaza.r + 3 + rng() * 6);
-    if (spec.clearance(x, z) < 2) continue;
-    put(cairn(rng), x, H(x, z) - 0.05, z, rng() * 6, 1.2 + rng() * 0.5, "detail");
+  yield;
+
+  // --- Buildings --------------------------------------------------------------------------------
+  const ho = site(S.hotel, HOTEL.w, HOTEL.d + 6);
+  put(hotel(), ho.x, ho.y, ho.z, ho.yaw);
+  yield;
+  const ca = cafeSite;
+  put(cafe(), ca.x, ca.y, ca.z, ca.yaw);
+  yield;
+  const ob = site(S.observatory, 16, 12);
+  put(summitObservatory(), ob.x, ob.y, ob.z, ob.yaw);
+  const we = site(S.weather, 4, 3);
+  put(weatherStation(), we.x, we.y, we.z, we.yaw);
+  const ki = site(S.kiosk, KIOSK.w, KIOSK.d);
+  put(kiosk(), ki.x, ki.y + 0.05, ki.z, ki.yaw);
+  const mo = site(S.monument, 7, 4.6);
+  put(cyclistMonument(), mo.x, mo.y, mo.z, mo.yaw);
+  const st = site(S.stone, 1.6, 0.7);
+  put(summitStone(), st.x, st.y, st.z, st.yaw);
+  yield;
+
+  // Flags along the forecourt's road side.
+  const FLAGS = [
+    ["#2f6fd1", "#f6f3ec", "#d8342c"],
+    ["#f6f3ec", "#e2262e", "#f6f3ec", "#e2262e"],
+    ["#1d1d22", "#f2c84b", "#d8342c"],
+    ["#2e9a4f", "#f6f3ec", "#d8342c"],
+    ["#f2c84b", "#2f6fd1"],
+  ];
+  FLAGS.forEach((c, k) => {
+    const [x, z] = offSummit(-301.5, 2 + k * 8);
+    const y = H(x, z);
+    put(flagPole(), x, y, z, 0);
+    put(flagCloth(c, k * 1.3), x, y, z, -0.6, 1, "solid", clothMaterial());
+  });
+
+  // Car park: campervans along the back, cars and the team car (bikes on the roof) along the front.
+  {
+    const k = S.parking;
+    const bay = (k.w - 2) / 12;
+    const spot = (i: number, back: boolean) => offSummit(k.dx - k.w / 2 + 1 + bay * (i + 0.5), k.dz + (back ? k.d / 2 - 3.4 : -k.d / 2 + 3.4));
+    for (const i of [0.5, 3.5, 8.5]) {
+      const [x, z] = spot(i, true);
+      put(campervan(rng), x, H(x, z) + 0.1, z, 0);
+    }
+    const cars: [number, string, "car" | "hatch" | "cinquecento"][] = [
+      [1, "#d8d4cb", "hatch"],
+      [2, "#2f6fd1", "cinquecento"],
+      [6, "#f6f3ec", "car"],
+      [9, "#c8473b", "hatch"],
+    ];
+    for (const [i, c, kind] of cars) {
+      const [x, z] = spot(i, false);
+      put(carGeometry(kind, c).clone(), x, H(x, z) + 0.1, z, i % 2 ? 0 : Math.PI);
+      // The team car: four bikes on its roof.
+      if (kind === "car") for (let b = 0; b < 4; b += 1) put(bikeGeometry(["#e2262e", "#2f6fd1", "#f2c84b", "#1d1d22"][b]).clone(), x - 0.6 + b * 0.4, H(x, z) + 1.72, z - 0.3, b % 2 ? 0 : Math.PI, 0.9, "detail");
+    }
+    for (let n = 0; n < 5; n += 1) {
+      const [x, z] = offSummit(k.dx - 16 + n * 8, k.dz + 1 + rng() * 2);
+      person(x, z, rng() * 6.3, rng() < 0.5 ? CrowdAnim.Wave : CrowdAnim.Idle);
+    }
   }
 
-  // --- Observatory --------------------------------------------------------------------------------
-  const obs = spec.observatory;
-  const obsYaw = Math.atan2(top.x - obs.x, top.z - obs.z);
-  put(observatory(), obs.x, H(obs.x, obs.z) - 0.3, obs.z, obsYaw);
+  // The summit gate over the road, beyond the KOM line.
+  const gate = sampleAsh(P, P.komS + GATE);
+  const across = Math.atan2(gate.tx, gate.tz); // local +Z along the road
+  const gW = gate.half * 2 + 3.4;
+  const gH = 5.6;
+  put(gantryFrame(gW, gH), gate.x, gate.y - 0.15, gate.z, across);
+
+  // West lookout by the weather station: a rail along the edge, over the sea and Hollowpine.
+  {
+    const rail: THREE.Vector3[] = [];
+    for (let dz = -14; dz <= 60; dz += 2.5) {
+      let dx = -420;
+      while (plateauDistance(...offSummit(dx, dz)) < -4 && dx > -480) dx -= 0.25;
+      const [x, z] = offSummit(dx, dz);
+      rail.push(new THREE.Vector3(x, H(x, z) - 0.05, z));
+      if (Math.abs((dz + 14) % 25) < 0.1 && dz > -14) put(bench(), x + 2.5, H(x + 2.5, z), z, -Math.PI / 2, 1, "detail");
+    }
+    baker.geo(railing(rail));
+    for (const k of [6, 14]) person(rail[k].x + 1, rail[k].z, -Math.PI / 2, CrowdAnim.Idle);
+  }
+
+  // Ground cover on the open plateau: cushions of mountain grass, stones.
+  {
+    const keep: [number, number, number][] = [
+      [S.hotel.dx, S.hotel.dz, 20],
+      [-307, 18, 24],
+      [S.cafe.dx, S.cafe.dz, 13],
+      [S.cafe.dx + 9, S.cafe.dz - 2, 14],
+      [S.observatory.dx + 4, S.observatory.dz - 2, 17],
+      [S.weather.dx, S.weather.dz, 8],
+      [S.monument.dx, S.monument.dz, 7],
+      [S.parking.dx - 12, S.parking.dz, 18],
+      [S.parking.dx + 12, S.parking.dz, 18],
+      ...[...S.paths, S.drive].flatMap((p) =>
+        p.slice(1).flatMap(([bx, bz], i) => Array.from({ length: 12 }, (_, t): [number, number, number] => [p[i][0] + ((bx - p[i][0]) * t) / 11, p[i][1] + ((bz - p[i][1]) * t) / 11, 5]))
+      ),
+    ];
+    const tufts = ["#6f6c40", "#7a7447", "#626540", "#75684a"].map((c) => cushion(rng, c));
+    const stones = Array.from({ length: 5 }, (_, k) => boulder(rng, 0.25 + k * 0.14, k % 2 ? ASH.rock : ASH.scree));
+    // Clumped: seeds, each with a handful of cushions round it.
+    for (let k = 0; k < 120; k += 1) {
+      const cx = -455 + rng() * 195;
+      const cz = -230 + rng() * 420;
+      const n = 3 + Math.floor(rng() * 5);
+      for (let i = 0; i < n; i += 1) {
+        const a = rng() * 6.3;
+        const r = Math.sqrt(rng()) * 6;
+        const dx = cx + Math.cos(a) * r;
+        const dz = cz + Math.sin(a) * r;
+        const [x, z] = offSummit(dx, dz);
+        if (plateauDistance(x, z) > 2 || spec.clearance(x, z) < 5) continue;
+        if (dx > -287 && dz > VIEW.z0 - 4 && dz < VIEW.z1 + 4) continue;
+        if (keep.some(([kx, kz, kr]) => (kx - dx) ** 2 + (kz - dz) ** 2 < kr * kr)) continue;
+        const g = rng() < 0.25 ? stones[Math.floor(rng() * stones.length)] : tufts[Math.floor(rng() * tufts.length)];
+        put(g.clone(), x, H(x, z) - 0.04, z, rng() * 6.3, 0.7 + rng() * 0.8, "detail");
+      }
+    }
+  }
+
+  // Cairns and a few boulders on the plateau's outer edge.
+  for (let k = 0; k < 14; k += 1) {
+    const [x, z] = offSummit(-455 + rng() * 12, -120 + k * 18);
+    if (spec.clearance(x, z) < 9 || Math.abs(plateauDistance(x, z)) > 8) continue;
+    if (k % 4 === 0) put(cairn(rng), x, H(x, z) - 0.1, z, rng() * 6, 1.3, "detail");
+    else put(boulder(rng, 0.6 + rng() * 0.9), x, H(x, z) - 0.2, z, rng() * 6);
+  }
+  yield;
 
   // --- Crater: rim boulders, sulphur, vents --------------------------------------------------------
   const rocks = Array.from({ length: 8 }, (_, k) => boulder(rng, 0.7 + (k % 4) * 0.5));
@@ -160,10 +360,13 @@ export function buildAshcrownSummit(ctx: SiteContext, spec: AshSummitSpec): KitB
       const r = crater.rim * (0.86 + rng() * 0.22);
       const x = crater.x + Math.cos(a) * r;
       const z = crater.z + Math.sin(a) * r;
-      if (spec.clearance(x, z) < 3) continue;
-      if (Math.hypot(x - plaza.x, z - plaza.z) < plaza.r + 3 || Math.hypot(x - obs.x, z - obs.z) < obs.r + 4) continue;
+      if (spec.clearance(x, z) < 8) continue;
+      if (plateauDistance(x, z) < 6) continue;
       const big = rng() < 0.3;
-      put(rocks[k % rocks.length].clone(), x, H(x, z) - 0.3, z, rng() * 6.3, big ? 1.6 + rng() * 1.6 : 0.7 + rng() * 0.6, big ? "solid" : "detail");
+      const size = big ? 1.6 + rng() * 1.6 : 0.7 + rng() * 0.6;
+      const fr = (0.7 + ((k % rocks.length) % 4) * 0.5) * size;
+      const seat = Math.min(H(x, z), H(x + fr, z), H(x - fr, z), H(x, z + fr), H(x, z - fr));
+      put(rocks[k % rocks.length].clone(), x, seat - 0.2 - fr * 0.2, z, rng() * 6.3, size, big ? "solid" : "detail");
     }
     // Sulphur stains on the crater floor and inner wall (flat painted blobs following the ground).
     for (let k = 0; k < 14; k += 1) {
@@ -174,36 +377,60 @@ export function buildAshcrownSummit(ctx: SiteContext, spec: AshSummitSpec): KitB
       baker.geo(stain(H, x, z, 6 + rng() * 12, rng() < 0.7 ? ASH.sulphur : "#c9b48a", rng), undefined, "solid", undefined, false);
       if (k < 9) vents.push({ x, y: H(x, z), z, s: 1.6 + rng() * 2.2, ph: rng() * PUFF_LIFE });
     }
+      // Snow left in the hollows: the shaded inner wall of the crater and the banks at either end of the plateau.
+    for (let k = 0, tries = 0; k < 16 && tries < 200; tries += 1) {
+      const wall = k < 10;
+      const a = wall ? Math.PI * (0.15 + rng() * 0.7) : Math.PI * (0.8 + rng() * 0.5);
+      const r = wall ? crater.rim * (0.7 + rng() * 0.2) : crater.rim * (1.02 + rng() * 0.5);
+      const x = crater.x + Math.cos(a) * r;
+      const z = crater.z + Math.sin(a) * r;
+      const d = plateauDistance(x, z);
+      if (spec.clearance(x, z) < 16 || d < 14 || (!wall && d > 60)) continue;
+      baker.geo(stain(H, x, z, 4 + rng() * 6, "#eef3f7", rng), undefined, "solid", undefined, false);
+      k += 1;
+    }
   }
 
-  // --- Signs: KOM banner (both faces), summit plate, café board, observatory board -------------
-  const elev = Math.round(top.y);
-  const atlas = new SignAtlas([], [], [komBanner("ash:kom", "ASHCROWN", elev), summitPlate("ash:plate", elev), cafePanel("ash:cafe"), observatoryPanel("ash:obs")]);
+  // --- Signs: gate banner (both faces), name boards, plates --------------------------------------
+  const elev = Math.round(line.y);
+  const atlas = new SignAtlas(
+    [],
+    [],
+    [
+      komBanner("ash:kom", "ASHCROWN", elev),
+      summitPlate("ash:plate", elev),
+      cafePanel("ash:cafe"),
+      observatoryPanel("ash:obs"),
+      namePanel("ash:hotel", "Grand Hotel Ashcrown", "Crater view · Est. 1904", "#7a2a28"),
+      namePanel("ash:kiosk", "Souvenirs", null, "#26406e"),
+      namePanel("ash:riders", "To all who climb", "Ashcrown cyclists' memorial", "#4c3a26", "#e9d9b0"),
+    ]
+  );
   const mesher = new Mesher();
   const one = new THREE.Vector3(1, 1, 1);
   const frame = (x: number, y: number, z: number, yaw: number) => new THREE.Matrix4().compose(new THREE.Vector3(x, y, z), new THREE.Quaternion().setFromAxisAngle(UP, yaw), one);
+  /** A board at (cx, cy, z) in a building's frame: backing box + print. */
+  const board = (s: { x: number; y: number; z: number; yaw: number }, id: string, cx: number, cy: number, z: number, w: number, h: number, backing: string | null) => {
+    const f = frame(s.x, s.y, s.z, s.yaw);
+    mesher.anchor.set(s.x, s.y, s.z);
+    if (backing) mesher.solid(new THREE.BoxGeometry(w + 0.2, h + 0.2, 0.12).translate(cx, cy, z), backing, f);
+    mesher.quad(f, cx, cy, z + 0.07, w, h, atlas.panel(id), "#ffffff");
+  };
   {
     const bw = gW - 0.4;
-    const bh = Math.min(1.4, bw / 6.4);
-    for (const flip of [0, Math.PI]) {
-      // Gantry's local X is across the road (built with yaw = across, +Z along); the banner faces along ±Z.
-      mesher.anchor.set(top.x, top.y, top.z);
-      const mm = frame(top.x, top.y - 0.15, top.z, across + flip);
-      mesher.quad(mm, 0, gH + 0.75, 0.21, bw, bh, atlas.panel("ash:kom"), "#ffffff");
-    }
-    const sm = frame(stoneAt.x, H(stoneAt.x, stoneAt.z) - 0.1, stoneAt.z, stoneYaw);
-    mesher.anchor.set(stoneAt.x, top.y, stoneAt.z);
-    mesher.quad(sm, 0, 1.25, 0.36, 1.25, 1.5, atlas.panel("ash:plate"), "#ffffff");
-    const cm = frame(cafe.x, cafeY - 0.2, cafe.z, cafeYaw);
-    mesher.anchor.set(cafe.x, cafeY, cafe.z);
-    mesher.solid(new THREE.BoxGeometry(5, 1.15, 0.1).translate(0, 3.1, 4.56), "#3b2a1f", cm);
-    mesher.quad(cm, 0, 3.1, 4.62, 4.6, 1.0, atlas.panel("ash:cafe"), "#ffffff");
-    // Observatory board on two posts in front of the dome.
-    const om = frame(obs.x + Math.sin(obsYaw) * 9, H(obs.x + Math.sin(obsYaw) * 9, obs.z + Math.cos(obsYaw) * 9), obs.z + Math.cos(obsYaw) * 9, obsYaw);
-    mesher.anchor.set(obs.x, top.y, obs.z);
-    for (const sx of [-1.6, 1.6]) mesher.solid(new THREE.CylinderGeometry(0.07, 0.07, 2.2, 6).translate(sx, 1.1 - 0.2, -0.06), "#6b6f75", om);
-    mesher.solid(new THREE.BoxGeometry(4.0, 0.9, 0.08).translate(0, 1.75, -0.08), "#e9e4d8", om);
-    mesher.quad(om, 0, 1.75, -0.03, 3.85, 0.82, atlas.panel("ash:obs"), "#ffffff");
+    for (const flip of [0, Math.PI]) board({ x: gate.x, y: gate.y - 0.15, z: gate.z, yaw: across + flip }, "ash:kom", 0, gH + 0.75, 0.16, bw, Math.min(1.4, bw / 6.4), null);
+    board(st, "ash:plate", 0, 1.25, 0.29, 1.25, 1.5, null);
+    board(ca, "ash:cafe", 0, CAFE.signY, CAFE.signZ - 0.06, 5, 1.05, "#3b2a1f");
+    board(ho, "ash:hotel", 0, HOTEL.signY, HOTEL.signZ - 0.04, 5.6, 1.2, "#f3ecdc");
+    board({ ...ki, y: ki.y + 0.05 }, "ash:kiosk", 0, KIOSK.signY, KIOSK.signZ, 2.8, 0.6, "#26406e");
+    board(mo, "ash:riders", 0, 1.4, 0.95, 3.2, 0.7, null);
+    // The observatory's board stands on two posts before its annex.
+    const p = ob.at(15, 5.5);
+    const o = { x: p.x, y: H(p.x, p.z), z: p.z, yaw: ob.yaw };
+    const f = frame(o.x, o.y, o.z, o.yaw);
+    mesher.anchor.set(o.x, o.y, o.z);
+    for (const sx of [-1.6, 1.6]) mesher.solid(new THREE.CylinderGeometry(0.07, 0.07, 2.5, 6).translate(sx, 0.95, -0.02), "#6b6f75", f);
+    board(o, "ash:obs", 0, 1.75, 0.06, 3.85, 0.82, "#e9e4d8");
   }
   const signCam = new THREE.Vector3(0, 1e6, 0);
   const mats = signMaterials(atlas.texture, signCam, 1500, 600);
@@ -213,35 +440,53 @@ export function buildAshcrownSummit(ctx: SiteContext, spec: AshSummitSpec): KitB
   const signPrint = new THREE.Mesh(geos.print, mats.print);
   signPrint.renderOrder = 1;
   root.add(signSolid, signPrint);
+  yield;
 
-  // --- Fans at the line ---------------------------------------------------------------------------
+  // --- People -----------------------------------------------------------------------------------
   {
-    const folk: FolkSpec[] = [];
-    for (let k = 0; k < 26; k += 1) {
-      const s = P.summitS + (rng() - 0.55) * 90;
-      const S = sampleAsh(P, s);
+    // Cheering along the plateau road (the race-day kit has its own crowd up to ~45 m past the line).
+    for (let k = 0; k < 34; k += 1) {
+      const a = P.komS + 50;
+      const s = k < 18 ? a + rng() * 100 : a + 100 + rng() * (P.summitS - a - 60);
+      const R = sampleAsh(P, s);
       const side = rng() < 0.5 ? 1 : -1;
-      const o = S.half + 1.6 + rng() * 2.4;
-      const x = S.x - S.tz * side * o;
-      const z = S.z + S.tx * side * o;
-      if (spec.clearance(x, z) < 0.8) continue;
-      const r = rng();
-      const anim = r < 0.3 ? CrowdAnim.Clap : r < 0.5 ? CrowdAnim.Flag : r < 0.65 ? CrowdAnim.Cowbell : r < 0.85 ? CrowdAnim.Wave : CrowdAnim.Jump;
-      const item = anim === CrowdAnim.Flag ? Item.Flag : anim === CrowdAnim.Cowbell ? Item.Cowbell : Item.None;
-      folk.push({ x, y: H(x, z), z, yaw: Math.atan2(S.tz * side, -S.tx * side), anim, item });
+      const o = R.half + 1.8 + rng() * 2.2;
+      const x = R.x - R.tz * side * o;
+      const z = R.z + R.tx * side * o;
+      if (spec.clearance(x, z) < 1.2) continue;
+      if (Math.hypot(x - gate.x, z - gate.z) < 7) continue;
+      person(x, z, Math.atan2(R.tz * side, -R.tx * side), ...cheer());
     }
-    // A few on the café terrace.
+    // Café terrace: guests at the tables (stools), a couple standing by the steps.
+    for (const [tx, tz] of CAFE_TABLES)
+      for (const sx of [-1, 1]) {
+        if (rng() < 0.25) continue;
+        const p = ca.at(tx + sx, tz);
+        person(p.x, p.z, ca.yaw - (sx * Math.PI) / 2, CrowdAnim.Sit, Item.None, ca.y + CAFE.deck);
+      }
+    for (const [lx, lz] of [
+      [-1.8, 12.4],
+      [1.6, 12.8],
+    ]) {
+      const p = ca.at(lx, lz);
+      person(p.x, p.z, ca.yaw + lx * 0.2, CrowdAnim.Wave);
+    }
+    // Hotel forecourt, kiosk customers, monument.
     for (let k = 0; k < 8; k += 1) {
-      const lx = (rng() - 0.5) * 12;
-      const lz = 6 + rng() * 4;
-      const c = Math.cos(cafeYaw);
-      const s = Math.sin(cafeYaw);
-      const x = cafe.x + lx * c + lz * s;
-      const z = cafe.z - lx * s + lz * c;
-      folk.push({ x, y: cafeY + 0.1, z, yaw: cafeYaw + (rng() - 0.5) * 2, anim: rng() < 0.5 ? CrowdAnim.Idle : CrowdAnim.Wave });
+      const [x, z] = offSummit(-316 + rng() * 12, 2 + rng() * 32);
+      person(x, z, Math.PI / 2 + (rng() - 0.5) * 2, rng() < 0.5 ? CrowdAnim.Wave : CrowdAnim.Idle);
     }
-    if (folk.length) root.add(createFolk(folk, rng));
+    for (const lx of [-1.1, 0.3, 1.3]) {
+      const p = ki.at(lx, 3.4 + rng() * 0.6);
+      person(p.x, p.z, ki.yaw + Math.PI, CrowdAnim.Idle);
+    }
+    for (const lx of [-1.5, 1.2]) {
+      const p = mo.at(lx, 3.6);
+      person(p.x, p.z, mo.yaw + lx * 0.3, CrowdAnim.Wave);
+    }
+    root.add(createFolk(folk, rng));
   }
+  yield;
 
   // --- Steam (instanced puffs, animated) -------------------------------------------------------------
   const puffMat = new THREE.MeshLambertMaterial({ color: "#f3f1ec", transparent: true, opacity: 0.42, depthWrite: false });
@@ -268,11 +513,11 @@ export function buildAshcrownSummit(ctx: SiteContext, spec: AshSummitSpec): KitB
   };
   animate(0);
 
-  const built = baker.build("ashcrown-summit");
+  const built = yield* baker.buildSteps("ashcrown-summit");
   root.add(built.root);
   const lod = kitLod(built, 700, 1e9);
   const stats = meshStats(root);
-  const centre = new THREE.Vector3(crater.x, top.y, crater.z);
+  const centre = new THREE.Vector3(crater.x, line.y, crater.z);
   return {
     object: root,
     update(t, cam) {
@@ -300,46 +545,42 @@ export function buildAshcrownSummit(ctx: SiteContext, spec: AshSummitSpec): KitB
   };
 }
 
-function paintGeo(g: THREE.BufferGeometry, hex: string) {
-  const c = new THREE.Color(hex);
-  const n = g.attributes.position.count;
-  const arr = new Float32Array(n * 3);
-  for (let i = 0; i < n; i += 1) arr.set([c.r, c.g, c.b], i * 3);
-  g.setAttribute("color", new THREE.BufferAttribute(arr, 3));
+/** A low cushion of mountain grass (~0.8 m). */
+function cushion(rng: () => number, hex: string): Geo {
+  const parts: Geo[] = [];
+  for (let k = 0; k < 4; k += 1) {
+    const g = new THREE.IcosahedronGeometry(0.2 + rng() * 0.18, 1);
+    g.scale(1.25, 0.5, 1.25);
+    parts.push(paint(g.translate((rng() - 0.5) * 0.7, 0.06, (rng() - 0.5) * 0.7), hex));
+  }
+  return mergeParts(parts);
 }
 
-/** An irregular flat blob draped on the ground (sulphur / ash stains). */
+/** An irregular blob draped on the ground (sulphur / ash stains, snow): rings of ~3 m, so it follows the terrain grid. */
 function stain(H: (x: number, z: number) => number, cx: number, cz: number, r: number, hex: string, rng: () => number): Geo {
-  const N = 12;
-  const radii = Array.from({ length: N }, () => r * (0.6 + rng() * 0.5));
+  const N = 20;
+  const ph = rng() * 6.3;
+  const radii = Array.from({ length: N }, (_, k) => {
+    const a = (k / N) * Math.PI * 2;
+    return r * (0.78 + 0.2 * Math.sin(a * 2 + ph) + 0.12 * Math.sin(a * 3 - ph * 2) + (rng() - 0.5) * 0.06);
+  });
+  const rings = Math.max(1, Math.round(r / 3));
+  const p = (k: number, j: number) => {
+    const a = ((k % N) / N) * Math.PI * 2;
+    const d = (radii[k % N] * j) / rings;
+    const x = cx + Math.cos(a) * d;
+    const z = cz + Math.sin(a) * d;
+    return [x, H(x, z) + 0.1, z];
+  };
   const pos: number[] = [];
-  const cy = H(cx, cz) + 0.08;
-  for (let k = 0; k < N; k += 1) {
-    const a0 = (k / N) * Math.PI * 2;
-    const a1 = ((k + 1) / N) * Math.PI * 2;
-    const r0 = radii[k];
-    const r1 = radii[(k + 1) % N];
-    const x0 = cx + Math.cos(a0) * r0;
-    const z0 = cz + Math.sin(a0) * r0;
-    const x1 = cx + Math.cos(a1) * r1;
-    const z1 = cz + Math.sin(a1) * r1;
-    // Counter-clockwise seen from above: centre, p1, p0.
-    pos.push(cx, cy, cz, x1, H(x1, z1) + 0.08, z1, x0, H(x0, z0) + 0.08, z0);
-  }
+  for (let k = 0; k < N; k += 1)
+    for (let j = 0; j < rings; j += 1) {
+      // Counter-clockwise seen from above.
+      pos.push(...p(k, j), ...p(k + 1, j + 1), ...p(k, j + 1));
+      if (j > 0) pos.push(...p(k, j), ...p(k + 1, j), ...p(k + 1, j + 1));
+    }
   const g = new THREE.BufferGeometry();
   g.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
   g.computeVertexNormals();
-  if (g.attributes.normal.getY(0) < 0) {
-    for (let i = 0; i < pos.length; i += 9) {
-      for (let c = 0; c < 3; c += 1) {
-        const t = pos[i + 3 + c];
-        pos[i + 3 + c] = pos[i + 6 + c];
-        pos[i + 6 + c] = t;
-      }
-    }
-    g.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
-    g.computeVertexNormals();
-  }
-  paintGeo(g, hex);
-  return g;
+  return paint(g, hex);
 }

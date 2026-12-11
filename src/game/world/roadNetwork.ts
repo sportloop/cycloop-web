@@ -257,6 +257,13 @@ export type RoadEdge = {
   hidden?: boolean;
   /** Cross slope per centreline sample (rise per metre to the right of the edge's direction); absent = flat. */
   bank?: Float32Array;
+  /** Along-track level per centreline sample, banking taken out (NaN = use the elevation); see RouteRoad.level. */
+  level?: Float32Array;
+  /** Runs (edge m) ridden on another surface than `surface` (see RouteRoad.surfaceRuns). */
+  surfaceRuns?: RouteRoad["surfaceRuns"];
+  /** Where the edge's ends attach to other edges (route roads' T-junctions; see world/grandTour.ts). */
+  from?: RouteRoad["from"];
+  to?: RouteRoad["to"];
 };
 
 type NodeRowKind = "taper" | "flush" | "gore";
@@ -509,6 +516,10 @@ export function buildRoadNetwork(loopRoad: Route, traffic: TrafficNetwork, pathS
         provisional: r.provisional,
         hidden: r.hidden,
         bank: r.bank,
+        level: r.level,
+        surfaceRuns: r.surfaceRuns,
+        from: r.from,
+        to: r.to,
         kind,
         closed: false,
         surface: r.surface,

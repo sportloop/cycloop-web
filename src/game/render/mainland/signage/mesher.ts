@@ -98,6 +98,42 @@ export class Mesher {
     this.triangles += 2 * cols;
   }
 
+  /** `build`, copying the attribute arrays a slice per step (same result). */
+  *buildSteps(): Generator<void, { solid: THREE.BufferGeometry; print: THREE.BufferGeometry }, void> {
+    const CHUNK = 60_000;
+    function* f32(src: number[]) {
+      const out = new Float32Array(src.length);
+      for (let i = 0; i < src.length; i += CHUNK) {
+        const end = Math.min(src.length, i + CHUNK);
+        for (let k = i; k < end; k += 1) out[k] = src[k];
+        if (end < src.length) yield;
+      }
+      return out;
+    }
+    const geo = function* (self: Mesher, p: number[], nn: number[], c: number[], a: number[], uv?: number[]) {
+      const g = new THREE.BufferGeometry();
+      g.setAttribute("position", new THREE.BufferAttribute(yield* f32(p), 3));
+      yield;
+      g.setAttribute("normal", new THREE.BufferAttribute(yield* f32(nn), 3));
+      yield;
+      g.setAttribute("color", new THREE.BufferAttribute(yield* f32(c), 3));
+      yield;
+      g.setAttribute("aSign", new THREE.BufferAttribute(yield* f32(a), 3));
+      yield;
+      if (uv) g.setAttribute("uv", new THREE.BufferAttribute(yield* f32(uv), 2));
+      if (uv) g.setAttribute("aWave", new THREE.BufferAttribute(yield* f32(self.tw), 4));
+      yield;
+      g.computeBoundingSphere();
+      yield;
+      g.computeBoundingBox();
+      return g;
+    };
+    const solid = yield* geo(this, this.sp, this.sn, this.sc, this.sa);
+    yield;
+    const print = yield* geo(this, this.tp, this.tn, this.tc, this.ta, this.tu);
+    return { solid, print };
+  }
+
   build() {
     const geo = (p: number[], nn: number[], c: number[], a: number[], uv?: number[]) => {
       const g = new THREE.BufferGeometry();

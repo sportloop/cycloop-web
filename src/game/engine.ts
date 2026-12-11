@@ -16,6 +16,8 @@ import { GameRenderer } from "./render/GameRenderer";
 import { CALLOUT_TTL, formatDuration, ordinal } from "./hud/format";
 import { getWorld, type World } from "./world/island";
 import { shortName } from "./world/riders";
+import { ACHIEVEMENTS, loadCoverage, saveCoverage, type RoadCoverage } from "./world/roadCoverage";
+import { TOUR_ID, TOUR_REVERSE_ID } from "./world/routes/tour";
 
 /** Everything the engine needs from the outside world (BLE, workouts). */
 export type EngineIO = {
@@ -51,7 +53,7 @@ export type NearbyRider = {
 /** A short "moment" shown under the power panel (passes, attacks, PBs…). */
 export type Callout = {
   id: number;
-  tone: "pass" | "warn" | "attack" | "group" | "gold" | "info";
+  tone: "pass" | "warn" | "attack" | "group" | "gold" | "info" | "trophy";
   title: string;
   detail?: string;
   /** Date.now() when raised */
@@ -186,6 +188,11 @@ export class GameEngine {
   private nextGapCheckAt = 0;
   private cinematicT = -1;
   private turn: UTurn | null = null;
+  /** Ride-every-road progress (world/roadCoverage.ts), saved every few seconds while it changes. */
+  private coverage: RoadCoverage;
+  private coverageSavedAt = 0;
+  /** Metres of the Tour of Cycloopia ridden (not teleported) this session: a lap only counts as finishing it with most of it ridden. */
+  private tourRidden = 0;
   /** Dev only: force the local rider's power (watts) without a trainer. */
   devPower: number | null = null;
 
@@ -230,6 +237,7 @@ export class GameEngine {
       riderRemoved: (id) => this.renderer.removeRider(id),
     });
     this.segments = this.trackerFor(this.localRoute());
+    this.coverage = loadCoverage(this.world.roads);
     this.session.connect();
     this.renderer.setCameraMode("aerial");
   }
@@ -425,6 +433,7 @@ export class GameEngine {
 
   dispose() {
     cancelAnimationFrame(this.raf);
+    if (this.coverage.dirty) saveCoverage(this.coverage);
     this.unsubscribeSession();
     this.session.dispose();
     this.renderer.dispose();
@@ -481,6 +490,7 @@ export class GameEngine {
         cadence: state.cadence,
         heartRate: state.heartRate,
       });
+      this.trackRoads(route, pos, now);
       // Mid-U-turn nothing is timed (the attempt was cancelled; a new one starts on the new route).
       const efforts = this.turn ? [] : this.segments.update(pos, this.elapsed);
       for (const effort of efforts) {
@@ -564,6 +574,35 @@ export class GameEngine {
     return c instanceof BotController && c.personality.steady;
   }
 
+  /** Roads ridden (any route, either way) and the ride-every-road achievement. */
+  private trackRoads(route: Route, pos: number, now: number) {
+    if (this.turn) {
+      this.coverage.lift();
+      return;
+    }
+    const at = this.world.toEdge(route.id, pos);
+    if (!at) {
+      this.coverage.lift();
+      return;
+    }
+    const road = this.coverage.visit(at.edge, at.s);
+    if (road) {
+      const p = this.coverage.progress();
+      this.callout("info", `New road: ${road.name}`, `${p.ridden} / ${p.total} roads ridden`);
+      if (this.coverage.complete) this.unlock(ACHIEVEMENTS.tour);
+    }
+    if (this.coverage.dirty && now - this.coverageSavedAt > 5000) {
+      this.coverageSavedAt = now;
+      saveCoverage(this.coverage);
+    }
+  }
+
+  private unlock(a: { id: string; name: string; detail: string }) {
+    if (!this.coverage.award(a.id)) return;
+    saveCoverage(this.coverage);
+    this.callout("trophy", `Achievement: ${a.name}`, a.detail);
+  }
+
   private callout(tone: Callout["tone"], title: string, detail?: string) {
     const now = Date.now();
     this.callouts = this.callouts.filter((c) => now - c.at < CALLOUT_TTL);
@@ -634,8 +673,12 @@ export class GameEngine {
         }
       }
       const lap = Math.floor(pos / RL);
+      const onTour = s.routeId === TOUR_ID || s.routeId === TOUR_REVERSE_ID;
+      if (isLocal && onTour && pos > prev) this.tourRidden += pos - prev;
       if (pos > prev && lap > Math.floor(prev / RL)) {
         this.events.push({ type: "lap", riderId: id, lap: lap + 1 });
+        // Finishing the Tour of Cycloopia (most of it actually ridden) is riding every road.
+        if (isLocal && onTour && this.tourRidden >= 0.9 * RL) this.unlock(ACHIEVEMENTS.tour);
         if (isLocal) this.callout("info", `Lap ${lap + 1}`, `${Math.round(RL / 100) / 10} km loop`);
       }
 

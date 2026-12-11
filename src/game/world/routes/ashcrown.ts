@@ -66,7 +66,8 @@ function kom(legs: BuiltLeg[], reverse: boolean): SegmentDefinition | null {
   if (!climb.length || !back.length) return null;
   if (!reverse) {
     const first = legOf(legs, `${AR.climb}-00`)!;
-    const last = climb.reduce((a, b) => (b.edge > a.edge ? b : a));
+    // The climb's last section is the summit plateau: the KOM line is where it starts.
+    const last = climb.slice().sort((a, b) => (a.edge < b.edge ? -1 : 1))[climb.length - 2];
     return {
       id: "ashcrown-kom",
       name: "Ashcrown KOM",
@@ -126,7 +127,7 @@ export function ashcrownRoutes(): RouteDefinition[] {
       id: ID.ascent,
       name: "Ashcrown Ascent",
       description:
-        "The big one: up the river valley to the foot of Mount Ashcrown and 16 km of hairpins to the crater rim at 1,450 m — across the lava, two stacks of hairpins, round the north face — then down the steep back road through the forest to Wildfoot and home along the foot.",
+        "The big one: up the river valley to the foot of Mount Ashcrown and 16 km of hairpins to the summit plateau at 1,440 m — across the lava, two stacks of hairpins, round the north face — then down the steep back road through the forest to Wildfoot and home along the foot.",
       path: ascent,
       oppositeId: ID.ascentReverse,
       segments: segments(false, {
@@ -155,7 +156,7 @@ export function ashcrownRoutes(): RouteDefinition[] {
       id: ID.loop,
       name: "Ashcrown Loop",
       description:
-        "Just the mountain: from the foot road up the main climb's 19 hairpins to the crater rim, down the back road's 19 to Wildfoot and home along the foot.",
+        "Just the mountain: from the foot road up the main climb's 19 hairpins to the summit plateau, down the back road's 18 to Wildfoot and home along the foot.",
       path: loop,
       oppositeId: ID.loopReverse,
       segments: segments(false, { id: "cinder-sprint", name: "Cinder Sprint" }),

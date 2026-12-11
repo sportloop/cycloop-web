@@ -143,7 +143,10 @@ export default function RideClient({ workouts }: { workouts: WorkoutOption[] }) 
         oncomingBots: oncoming,
       });
       instance.run();
-      if (process.env.NODE_ENV !== "production") (window as unknown as { __cycloop: GameEngine }).__cycloop = instance;
+      if (process.env.NODE_ENV !== "production") {
+        (window as unknown as { __cycloop: GameEngine }).__cycloop = instance;
+        (window as unknown as { __cycloopAudit: unknown }).__cycloopAudit = (filter?: string) => import("../../game/dev/worldAudit").then((m) => m.auditWorld(filter));
+      }
       setEngine(instance);
     });
 

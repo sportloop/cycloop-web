@@ -10,7 +10,8 @@ import { broadleafGeometry, cypressGeometry } from "../../props/vegetation";
 import { houseGeometry, type HouseSpec } from "../../structures";
 import { toonMaterial } from "../../toon";
 import type { KitBuild, PathXZ, SiteContext } from "../types";
-import { PathSampler, Sink, bakeProp, canvasTexture, finishBuild, fitFont, footprintRange, nightPool, nightQuad, rightOf, tickPlateau, trs, type Vec2 } from "./common";
+import { runSteps, type KitSteps } from "../steps";
+import { Pacer, PathSampler, Sink, bakeProp, canvasTexture, finishBuild, fitFont, footprintRange, nightPool, nightQuad, rightOf, tickPlateau, trs, type Vec2 } from "./common";
 import { carGeometry, scooterGeometry, bikeGeometry, type CarKind } from "./vehicles";
 
 /**
@@ -575,6 +576,12 @@ function entryAtlas(name: string, style: VillageStyle) {
 
 /** A compact roadside village (see module doc). */
 export function buildVillage(ctx: SiteContext, spec: VillageSpec): VillageBuild {
+  return runSteps(villageSteps(ctx, spec));
+}
+
+/** `buildVillage`, sliced (KitSteps): yields every ~2 ms of work. */
+export function* villageSteps(ctx: SiteContext, spec: VillageSpec): KitSteps<VillageBuild> {
+  const pace = new Pacer();
   const { heightAt } = ctx;
   const rng = createRng(ctx.seed);
   const style = spec.style;
@@ -584,11 +591,34 @@ export function buildVillage(ctx: SiteContext, spec: VillageSpec): VillageBuild 
   const half = roadW / 2;
   const sampler = new PathSampler(spec.roadPath, heightAt);
   const proj = sampler.project(spec.centre.x, spec.centre.z);
-  const s0 = proj.s;
-  const side: 1 | -1 = spec.piazzaSide ?? (proj.d > 4 ? (proj.side as 1 | -1) : 1);
+  let s0 = proj.s;
+  let side: 1 | -1 = spec.piazzaSide ?? (proj.d > 4 ? (proj.side as 1 | -1) : 1);
   const L = spec.halfLength ?? 62;
-  const sA = Math.max(0, s0 - L);
-  const sB = Math.min(sampler.length, s0 + L);
+  if (ctx.roadDistance) {
+    // The piazza (32 × 26 m) goes where no lane runs through it, as near the village's middle as possible.
+    const want = side;
+    const at = { x: 0, y: 0, z: 0, tx: 0, tz: 1, s: 0 };
+    const room = (s: number, sd: number) => {
+      let d = Infinity;
+      for (let u = -17; u <= 17; u += 4.25) {
+        sampler.at(s + u, at);
+        for (let v = half + 2.2; v <= half + 2.2 + 28; v += 4) d = Math.min(d, ctx.roadDistance!(at.x - at.tz * v * sd, at.z + at.tx * v * sd));
+      }
+      return d;
+    };
+    let best = -Infinity;
+    for (const ds of [0, 12, -12, 24, -24, 36, -36, 44, -44])
+      for (const sd of [want, -want as 1 | -1]) {
+        const score = Math.min(1.5, room(proj.s + ds, sd)) * 100 - Math.abs(ds) - (sd === want ? 0 : 5);
+        if (score > best) {
+          best = score;
+          s0 = proj.s + ds;
+          side = sd;
+        }
+      }
+  }
+  const sA = Math.max(0, proj.s - L);
+  const sB = Math.min(sampler.length, proj.s + L);
   const root = new THREE.Group();
   root.name = `village:${style}`;
   const sink = new Sink();
@@ -622,15 +652,20 @@ export function buildVillage(ctx: SiteContext, spec: VillageSpec): VillageBuild 
   const piazzaLocal = (lx: number, lz: number) => new THREE.Vector3(lx, 0, lz).applyMatrix4(piazzaM);
 
   // Church at the back of the piazza, facing the road; tower beside it.
+  yield* pace.tick();
   const church = style === "tuscan" ? tuscanChurch() : style === "provencal" ? provencalChurch() : flemishChurch();
   const cLocal = { x: style === "tuscan" ? 4 : 0, z: -PD / 2 - church.d / 2 + 0.5 };
   const cW = piazzaLocal(cLocal.x, cLocal.z);
+  yield* pace.tick();
   const cRange = footprintRange(heightAt, cW.x, cW.z, church.w, church.d, pz.yaw);
   const churchM = trs(cW.x, y0, cW.z, pz.yaw);
   const churchFoot = Math.max(0, y0 - cRange.lo + 0.3);
-  sink.vc(mergeParts([...church.parts, pbox(church.w + 0.3, churchFoot, church.d + 0.3, "#9a8c70", 0, -churchFoot - 0.4, 0)]), churchM);
+  const churchGeo = mergeParts([...church.parts, pbox(church.w + 0.3, churchFoot, church.d + 0.3, "#9a8c70", 0, -churchFoot - 0.4, 0)]);
+  yield* pace.tick();
+  sink.vc(churchGeo, churchM);
   footprints.push({ x: cW.x, z: cW.z, r: Math.hypot(church.w, church.d) / 2 + 1 });
   for (const win of church.windows) sink.night(nightQuad(win.x, win.y, church.d / 2 + 0.45, 0, win.w, win.h, "#ffb45a", 0.35).applyMatrix4(churchM));
+  yield* pace.tick();
   if (style === "tuscan") {
     const t = campanile(24);
     const tW = piazzaLocal(-church.w / 2 - 1.2 + cLocal.x - 2.6, cLocal.z + church.d / 2 - 3);
@@ -638,12 +673,14 @@ export function buildVillage(ctx: SiteContext, spec: VillageSpec): VillageBuild 
     footprints.push({ x: tW.x, z: tW.z, r: 3.5 });
   }
 
+  yield* pace.tick();
   // Fountain in the middle.
   const fW = piazzaLocal(style === "tuscan" ? -2 : 0, -1);
   sink.vc(fountain(style), trs(fW.x, y0, fW.z, pz.yaw));
   footprints.push({ x: fW.x, z: fW.z, r: 2.6 });
 
   // Trees.
+  yield* pace.tick();
   const treeGeo = style === "tuscan" ? cypressGeometry() : broadleafGeometry();
   const treeSpots: [number, number, number][] =
     style === "tuscan"
@@ -662,6 +699,7 @@ export function buildVillage(ctx: SiteContext, spec: VillageSpec): VillageBuild 
             [PW / 2 - 2.5, -PD / 2 + 4, 0.85],
           ];
   for (const [lx, lz, sc] of treeSpots) {
+    yield* pace.tick();
     const p = piazzaLocal(lx, lz);
     sink.vc(treeGeo, trs(p.x, y0 - 0.1, p.z, rng() * 6, 0, 0, sc));
     if (style !== "tuscan") sink.vc(pcyl(0.9, 0.9, 0.25, pal.pave[1], 0, 0, 0, 10), trs(p.x, y0, p.z));
@@ -672,10 +710,12 @@ export function buildVillage(ctx: SiteContext, spec: VillageSpec): VillageBuild 
     [-6, -1, Math.PI / 2],
     [5, -1, -Math.PI / 2],
   ] as [number, number, number][]) {
+    yield* pace.tick();
     const p = piazzaLocal(lx, lz);
     bakeProp(sink, prop("harbour-bench"), rng, trs(p.x, y0, p.z, pz.yaw + ry));
   }
 
+  yield* pace.tick();
   // --- Houses along both sides.
   type Lot = { s: number; w: number; d: number; sd: 1 | -1; shop?: Palette["cafe"]; cafe?: boolean };
   const lots: Lot[] = [];
@@ -699,8 +739,23 @@ export function buildVillage(ctx: SiteContext, spec: VillageSpec): VillageBuild 
     }
   }
   const tmpWin: Win[] = [];
+  yield* pace.tick();
   for (const lot of lots) {
+    yield* pace.tick();
     const fr = frameAt(lot.s, setback + lot.d / 2, lot.sd);
+    if (ctx.roadDistance) {
+      // A lane branches off here: leave the gap between the houses.
+      const c = Math.cos(fr.yaw);
+      const s = Math.sin(fr.yaw);
+      let clear = true;
+      for (let i = -2; i <= 2; i += 1)
+        for (let j = -2; j <= 2; j += 1) {
+          const u = (i / 4) * lot.w;
+          const v = (j / 4) * lot.d;
+          if (ctx.roadDistance(fr.x + c * u + s * v, fr.z - s * u + c * v) < 1.2) clear = false;
+        }
+      if (!clear) continue;
+    }
     const range = footprintRange(heightAt, fr.x, fr.z, lot.w, lot.d, fr.yaw);
     const floorY = Math.max(roadY(lot.s) + 0.15, range.hi - 0.6);
     const foundation = Math.max(0.3, floorY - range.lo + 0.4);
@@ -722,7 +777,9 @@ export function buildVillage(ctx: SiteContext, spec: VillageSpec): VillageBuild 
           b.parts.push(paint(at(g, -(lot.w - 0.6) / 2 + (i + 0.5) * ((lot.w - 0.6) / n), 2.3, lot.d / 2 + 0.6), lot.shop.awning[i % 2]));
         }
       }
-      sink.vc(mergeParts(b.parts), m);
+      const house = mergeParts(b.parts);
+      yield* pace.tick();
+      sink.vc(house, m);
       tmpWin.push(...b.windows);
     } else {
       const hs: HouseSpec = {
@@ -742,11 +799,14 @@ export function buildVillage(ctx: SiteContext, spec: VillageSpec): VillageBuild 
         doorX: (rng() < 0.5 ? -1 : 1) * (lot.w > 6.5 ? lot.w * 0.16 : 0),
         seed: Math.floor(rng() * 1e9),
       };
-      sink.vc(houseGeometry(hs, foundation).geo, m);
+      const house = houseGeometry(hs, foundation).geo;
+      yield* pace.tick();
+      sink.vc(house, m);
       tmpWin.push(...houseWindows(hs));
       // Door lamp.
       sink.night(nightQuad(hs.doorX + 0.85, 2.12, lot.d / 2 + 0.16, 0, 0.22, 0.24, "#ffd08a", 0.15).applyMatrix4(m));
     }
+    yield* pace.tick();
     for (const w of tmpWin) {
       const h = rng();
       if (h < 0.3) continue;
@@ -754,25 +814,30 @@ export function buildVillage(ctx: SiteContext, spec: VillageSpec): VillageBuild 
       sink.night(nightQuad(w.x, w.y, lot.d / 2 + 0.12, 0, w.w, w.h, new THREE.Color(col).multiplyScalar(w.w > 1.5 ? 1.25 : 1), 0.25 + rng() * 0.45).applyMatrix4(m));
     }
     footprints.push({ x: fr.x, z: fr.z, r: Math.hypot(lot.w, lot.d) / 2 });
+    yield* pace.tick();
 
     // Café terrace + scooters + bikes on the pavement / piazza edge.
     if (lot.cafe) {
+      yield* pace.tick();
       const t = frameAt(lot.s - lot.w / 2 - 3.2, setback + 3.5, lot.sd, y0);
       bakeProp(sink, prop("village-cafe-terrace"), rng, trs(t.x, y0, t.z, t.yaw));
       const t2 = frameAt(lot.s - lot.w / 2 - 3.2, setback + 8.5, lot.sd, y0);
       bakeProp(sink, prop("village-cafe-terrace"), rng, trs(t2.x, y0, t2.z, t2.yaw + 0.3));
+      yield* pace.tick();
       const pl = frameAt(lot.s + lot.w / 2 - 0.6, half + 0.6, lot.sd, roadY(lot.s) + 0.14);
       bakeProp(sink, prop("harbour-planters"), rng, trs(pl.x, pl.y, pl.z, pl.yaw));
       for (let k = 0; k < 3; k++) {
         const sc = frameAt(lot.s + k * 1.1, half + 0.9, lot.sd, roadY(lot.s) + 0.14);
         sink.vc(scooterGeometry(pick(rng, ["#e2483d", "#7cc8b0", "#f6c945", "#f6f4ee", "#5b8fd6"])), trs(sc.x, sc.y, sc.z, sc.yaw + Math.PI / 2 + 0.25));
       }
+      yield* pace.tick();
       // Riders' café: a few bikes leaning on a rack.
       const rack = frameAt(lot.s - lot.w / 2 - 0.5, half + 1.2, lot.sd, roadY(lot.s) + 0.14);
       for (let k = 0; k < 3; k++) {
         const bm = trs(0, 0, (k - 1) * 0.7).premultiply(trs(rack.x, rack.y, rack.z, rack.yaw + Math.PI / 2));
         sink.vc(bikeGeometry(pick(rng, ["#e2483d", "#26406e", "#f6f4ee", "#2aa69a"])), bm.multiply(new THREE.Matrix4().makeRotationZ(0.12)));
       }
+      yield* pace.tick();
       // Fairy lights over the terrace (night).
       for (let k = 0; k < 9; k++) {
         const fl = frameAt(lot.s - lot.w / 2 - 6 + k * 0.8, setback + 5.5, lot.sd, y0);
@@ -783,6 +848,7 @@ export function buildVillage(ctx: SiteContext, spec: VillageSpec): VillageBuild 
 
   // --- Pavements (both sides) — light stone strips draped along the road edge.
   for (const sd of [-1, 1]) {
+    yield* pace.tick();
     const pts: number[] = [];
     const idx: number[] = [];
     let n = 0;
@@ -840,8 +906,10 @@ export function buildVillage(ctx: SiteContext, spec: VillageSpec): VillageBuild 
   }
 
   // --- Street lamps (alternating sides) + their night pools.
+  yield* pace.tick();
   let lampSide = 1;
   for (let s = sA + 8; s < sB - 4; s += 24) {
+    yield* pace.tick();
     const fr = frameAt(s, half + 0.7, lampSide, roadY(s) + 0.14);
     if (!(lampSide === side && Math.abs(s - s0) < PW / 2)) {
       const m = trs(fr.x, fr.y, fr.z, fr.yaw);
@@ -872,6 +940,7 @@ export function buildVillage(ctx: SiteContext, spec: VillageSpec): VillageBuild 
     }
   }
 
+  yield* pace.tick();
   // --- Parked cars along the piazza's road edge (nose in).
   const carKinds: CarKind[] = style === "tuscan" ? ["cinquecento", "hatch", "car", "cinquecento"] : style === "provencal" ? ["hatch", "van", "car", "hatch"] : ["car", "hatch", "car", "van"];
   for (let k = 0; k < 4; k++) {
@@ -886,6 +955,7 @@ export function buildVillage(ctx: SiteContext, spec: VillageSpec): VillageBuild 
     sink.vc(pbox(0.1, 0.02, 5, "#f6f4ee", 0, 0, 0), trs(p.x, y0, p.z, pz.yaw));
   }
 
+  yield* pace.tick();
   // --- Entry boards both ends (right side for each direction of travel).
   let boardMat: THREE.MeshToonMaterial | null = null;
   const atlas = entryAtlas(name, style);
@@ -925,10 +995,12 @@ export function buildVillage(ctx: SiteContext, spec: VillageSpec): VillageBuild 
     root.add(bm);
   }
 
+  yield* pace.tick();
   // --- Locals: chatting by the fountain, sitting on the steps, at the café.
   const folk: FolkSpec[] = [];
   const addFolk = (lx: number, lz: number, yaw: number, anim: CrowdAnim) => {
     const p = piazzaLocal(lx, lz);
+    if (ctx.roadDistance && ctx.roadDistance(p.x, p.z) < 0.6) return;
     folk.push({ x: p.x, y: y0, z: p.z, yaw: pz.yaw + yaw, anim });
   };
   addFolk(-3.2, 1.8, 2.6, CrowdAnim.Idle);
@@ -940,8 +1012,10 @@ export function buildVillage(ctx: SiteContext, spec: VillageSpec): VillageBuild 
   const folkMesh = createFolk(folk, createRng(ctx.seed + 7));
   folkMesh.name = "folk";
   root.add(folkMesh);
+  yield;
 
-  sink.build(root);
+  yield* sink.buildSteps(root);
+  yield;
 
   // Sprint marker: road edge just past the piazza (right side of travel).
   const sSprint = Math.min(sB - 5, s0 + PW / 2 + 10);

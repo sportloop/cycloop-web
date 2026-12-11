@@ -102,11 +102,42 @@ export function eventLayout(world: World, route: Route, segments: SegmentDefinit
     const at = world.toEdge(route.id, (seg.start + seg.end) / 2);
     return at && REMOTE_ROADS.has(at.edge) ? 0.6 : 1;
   };
+  // Hidden edges (velodrome track, drawbridge deck…) are drawn by their own kit,
+  // which brings its own crowd / barriers: race-day dressing stays off them.
+  const hiddenEdges = new Set(world.roads.edges.filter((e) => e.hidden).map((e) => e.id));
+  const hiddenAt = (d: number) => {
+    if (!hiddenEdges.size) return false;
+    const at = world.toEdge(route.id, d);
+    return !!at && hiddenEdges.has(at.edge);
+  };
+  /** The parts of [from, to] not on a hidden edge (sampled every 4 m). */
+  const visible = (from: number, to: number): [number, number][] => {
+    if (!hiddenEdges.size) return [[from, to]];
+    const out: [number, number][] = [];
+    let a: number | null = null;
+    const n = Math.max(1, Math.ceil((to - from) / 4));
+    for (let k = 0; k <= n; k += 1) {
+      const d = from + ((to - from) * k) / n;
+      const h = hiddenAt(d);
+      if (!h && a === null) a = d;
+      if (h && a !== null) {
+        out.push([a, Math.max(a, d - 4)]);
+        a = null;
+      }
+    }
+    if (a !== null) out.push([a, to]);
+    return out;
+  };
   const push = (z: ZoneSpec, lo: number, k: number) => {
     // Short climbs: keep the zones on the climb.
     const from = Math.max(z.from, lo);
-    if (z.to - from < 12) return;
-    zones.push({ ...z, from, density: z.density * k });
+    for (const [a, b] of visible(from, z.to)) {
+      if (b - a < 12) continue;
+      zones.push({ ...z, from: a, to: b, density: z.density * k });
+    }
+  };
+  const pushBarrier = (area: "kom" | "sprint", from: number, to: number) => {
+    for (const [a, b] of visible(from, to)) if (b - a >= 8) barriers.push({ area, from: a, to: b });
   };
 
   climbs.forEach((c, i) => {
@@ -124,12 +155,13 @@ export function eventLayout(world: World, route: Route, segments: SegmentDefinit
     push({ id: id("start"), area: "kom", from: c.start - 15, to: c.start + 25, density: 0.3, sides: [1], near: 4.8, far: 7.5, barrier: false }, -Infinity, k);
     const mid = c.start + (E - c.start) * 0.65;
     push({ id: id("mid"), area: "kom", from: mid, to: mid + 30, density: 0.35, sides: [-1], near: 4.6, far: 7, barrier: false }, -Infinity, k);
-    barriers.push({ area: "kom", from: Math.max(E - 165, c.start + 25), to: E + 40 });
+    pushBarrier("kom", Math.max(E - 165, c.start + 25), E + 40);
     if (i === 0) {
       const from = Math.max(E - 760, c.start + 20);
       // Painted slogans on tarmac only.
       if (E - 380 - from > 60 && !route.surfaceAt((from + E - 380) / 2)) roadWriting = { from, to: E - 380 };
       hairpin = findHairpin(route, E + 400, E + 1400);
+      if (hairpin && hiddenAt(hairpin.d)) hairpin = null;
       if (hairpin) {
         zones.push({ id: "hairpin", area: "roadside", from: hairpin.d - 20, to: hairpin.d + 20, density: 0.7 * k, sides: [hairpin.outside], near: 5, far: 9, barrier: false });
       }
@@ -153,7 +185,7 @@ export function eventLayout(world: World, route: Route, segments: SegmentDefinit
       sp.start,
       k
     );
-    barriers.push({ area: "sprint", from: Math.max(F - 255, sp.start + 5), to: F + 30 });
+    pushBarrier("sprint", Math.max(F - 255, sp.start + 5), F + 30);
   });
   // Approach billboards on the run-in to the sprint (the harbour village).
   const runIn = (sprint ? sprint.start : L - 450) - 20;

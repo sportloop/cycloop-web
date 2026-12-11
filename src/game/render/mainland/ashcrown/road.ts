@@ -280,6 +280,8 @@ export function buildAshcrownRoad(ctx: SiteContext, spec: AshRoadChunkSpec): Kit
     for (let s = s0; s < s1; s += STEP) {
       sampleAsh(P, s, S);
       if (s < 30 || s > P.length - 30) continue;
+      // The summit plateau is dressed by its own kit (summit.ts).
+      if (s > P.komS - 60 && s < P.summitS + 60) continue;
       const y = S.y;
       const back = S.part === 1;
       const link = S.part === 2;
@@ -311,8 +313,10 @@ export function buildAshcrownRoad(ctx: SiteContext, spec: AshRoadChunkSpec): Kit
           const along = (rng() - 0.5) * STEP;
           const x = S.x + nx * lat + S.tx * along;
           const z = S.z + nz * lat + S.tz * along;
-          if (spec.clearance(x, z) < (what === "forest" || what === "bent" ? 4 : 2)) continue;
-          const gy = H(x, z);
+          if (spec.clearance(x, z) < (what === "forest" ? 6 : what === "bent" ? 4 : 2)) continue;
+          // Seated by its lowest side: on a slope the downhill edge must reach the ground.
+          const seat = (r: number) => Math.min(H(x, z), H(x + r, z), H(x - r, z), H(x, z + r), H(x, z - r));
+          const gy = seat(0.4);
           if (what === "bent") {
             if (steep(x, z) > 1.1) continue;
             put(pick(pines), x, gy - 0.2, z, 0.25 + (rng() - 0.5) * 0.5, 0.85 + rng() * 0.4);
@@ -323,12 +327,15 @@ export function buildAshcrownRoad(ctx: SiteContext, spec: AshRoadChunkSpec): Kit
             put(pick(bushes), x, gy - 0.1, z, rng() * 6.3, 0.8 + rng() * 0.6, "detail");
           } else {
             const big = rng() < 0.25;
-            put(pick(big ? rocks : screeRocks), x, gy - 0.15, z, rng() * 6.3, big ? 1 + rng() * 1.4 : 0.8 + rng() * 0.8, big ? "solid" : "detail");
+            const size = big ? 1 + rng() * 1.4 : 0.8 + rng() * 0.8;
+            // Whole rocks stay off the verge, not just their middles.
+            if (big && spec.clearance(x, z) < 2.5 + size * 2) continue;
+            put(pick(big ? rocks : screeRocks), x, seat((big ? 1.3 : 0.6) * size) - 0.1, z, rng() * 6.3, size, big ? "solid" : "detail");
           }
         }
       }
       // Cairns by the road above the treeline (every ~350 m, alternating sides).
-      if (y > 1150 && s - lastCairn > 350 && !nearHairpin(s, 30)) {
+      if (y > 1150 && s - lastCairn > 350 && !nearHairpin(s, 30) && Math.abs(P.komS - s) > 800) {
         const side = rng() < 0.5 ? 1 : -1;
         const lat = S.half + 3.2 + rng() * 2;
         const x = S.x - S.tz * side * lat;
@@ -351,7 +358,7 @@ export function buildAshcrownRoad(ctx: SiteContext, spec: AshRoadChunkSpec): Kit
       const s = h.s + (rng() - 0.5) * (h.halfArc * 2 + 50);
       sampleAsh(P, s, S);
       const out = rng() < 0.6 ? -inner : inner;
-      const o = S.half + (out === -inner ? 2.3 : 1.6) + rng() * 2.2;
+      const o = S.half + (out === -inner ? 2.3 : 4.6) + rng() * 2.2;
       const x = S.x - S.tz * out * o;
       const z = S.z + S.tx * out * o;
       if (spec.clearance(x, z) < 0.8) continue;

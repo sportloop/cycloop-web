@@ -36,6 +36,8 @@ import { gapsPads, pinRailEnds } from "./terrain/gaps";
 import { cadenceTerrain, cadenceZones } from "./terrain/cadence";
 import { ashcrownGround, ashcrownShape } from "./terrain/ashcrown";
 import { featuresTerrain, featuresZones } from "./terrain/features";
+import { spokesTerrain, spokesZones } from "./terrain/spokes";
+import { HOLLOWPINE_BOUNDS, hollowpineTerrain, hollowpineZones } from "./terrain/hollowpine";
 
 /**
  * Grand Cycloop terrain: an analytic, deterministic height function (no
@@ -564,12 +566,14 @@ function padded(x: number, z: number) {
 
 /** True if the mainland (or its causeway / bridge banks) can affect (x, z). */
 export function mainlandAffects(x: number, z: number) {
-  return x > BOUNDS.minX && x < BOUNDS.maxX && z > BOUNDS.minZ && z < BOUNDS.maxZ;
+  return (x > BOUNDS.minX && x < BOUNDS.maxX && z > BOUNDS.minZ && z < BOUNDS.maxZ) || inHollowpine(x, z);
 }
+// Hollowpine, the forest island off the north-west coast (world/terrain/hollowpine.ts).
+const inHollowpine = (x: number, z: number) => x > HOLLOWPINE_BOUNDS.minX && x < HOLLOWPINE_BOUNDS.maxX && z > HOLLOWPINE_BOUNDS.minZ && z < HOLLOWPINE_BOUNDS.maxZ;
 
 /** Mainland natural height (absolute). Open sea floor far away. */
 export function mainlandHeight(x: number, z: number): number {
-  if (!mainlandAffects(x, z)) return SEA_FLOOR;
+  if (!(x > BOUNDS.minX && x < BOUNDS.maxX && z > BOUNDS.minZ && z < BOUNDS.maxZ)) return hollowpineTerrain(x, z, SEA_FLOOR);
   let h = padded(x, z);
   // Port Cadence: Harbour Hill, the sea walls, docks and marina (world/terrain/cadence.ts).
   h = cadenceTerrain(x, z, h);
@@ -631,6 +635,8 @@ export function mainlandHeight(x: number, z: number): number {
   if (x > CW_BOX.minX && x < CW_BOX.maxX && z > CW_BOX.minZ && z < CW_BOX.maxZ) h = causewayShallows(x, z, h);
   // Gorge, white cliffs, saltings (world/terrain/features.ts).
   h = featuresTerrain(x, z, h);
+  h = spokesTerrain(x, z, h); // The Spokes: islets, shoal, skerries (world/terrain/spokes.ts)
+  h = hollowpineTerrain(x, z, h); // Hollowpine: forest island, lakes, cliffs (world/terrain/hollowpine.ts)
   return h;
 }
 
@@ -761,10 +767,12 @@ export type MainlandZones = {
   ridge: number;
   /** Winery hill (vineyard terraces). */
   vineyard: number;
+  /** Hollowpine's pine forest (0..1; world/terrain/hollowpine.ts). */
+  forest: number;
 };
 
 export function createZones(): MainlandZones {
-  return { sd: 0, dune: 0, plateau: 0, volcR: 1e9, lava: 0, valley: 0, channel: 99, city: 0, castle: 0, pad: 0, padId: "", ridge: 0, vineyard: 0 };
+  return { sd: 0, dune: 0, plateau: 0, volcR: 1e9, lava: 0, valley: 0, channel: 99, city: 0, castle: 0, pad: 0, padId: "", ridge: 0, vineyard: 0, forest: 0 };
 }
 
 export function mainlandZones(x: number, z: number, out: MainlandZones = createZones()): MainlandZones {
@@ -805,5 +813,8 @@ export function mainlandZones(x: number, z: number, out: MainlandZones = createZ
   out.vineyard = 1 - smoothstep(220, 620, Math.hypot(x - WINERY[0], z - WINERY[1]));
   featuresZones(x, z, out);
   cadenceZones(x, z, out);
+  spokesZones(x, z, out);
+  out.forest = 0;
+  hollowpineZones(x, z, out);
   return out;
 }

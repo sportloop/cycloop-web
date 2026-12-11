@@ -126,18 +126,76 @@ const exclusions: Exclusion[] = [];
 /** Every flora InstancedMesh built through `levelMesh` (streamed ones drop out once detached). */
 const builtMeshes = new Set<THREE.InstancedMesh>();
 
-const excluded = (x: number, z: number, tall: boolean) => exclusions.some((e) => (tall || e.all) && (x - e.x) ** 2 + (z - e.z) ** 2 < e.r * e.r);
+/** Exclusions bucketed by the grid cells their disc overlaps (lookups scale with nearby discs only). */
+const EX_CELL = 32;
+const exGrid = new Map<number, Exclusion[]>();
+const exKey = (i: number, j: number) => (i + 32768) * 65536 + (j + 32768);
+function indexExclusion(e: Exclusion) {
+  const i0 = Math.floor((e.x - e.r) / EX_CELL);
+  const i1 = Math.floor((e.x + e.r) / EX_CELL);
+  const j0 = Math.floor((e.z - e.r) / EX_CELL);
+  const j1 = Math.floor((e.z + e.r) / EX_CELL);
+  for (let i = i0; i <= i1; i += 1)
+    for (let j = j0; j <= j1; j += 1) {
+      const k = exKey(i, j);
+      const list = exGrid.get(k);
+      if (list) list.push(e);
+      else exGrid.set(k, [e]);
+    }
+}
+const exAt = (x: number, z: number) => exGrid.get(exKey(Math.floor(x / EX_CELL), Math.floor(z / EX_CELL)));
+
+const excluded = (x: number, z: number, tall: boolean) => {
+  const list = exAt(x, z);
+  return !!list && list.some((e) => (tall || e.all) && (x - e.x) ** 2 + (z - e.z) ** 2 < e.r * e.r);
+};
+
+/** Ground (XZ) bounds of a mesh's instance origins, cached per mesh (origins never move; collapsed instances keep theirs). */
+type Bounds = { count: number; minX: number; maxX: number; minZ: number; maxZ: number };
+const meshBounds = new WeakMap<THREE.InstancedMesh, Bounds>();
+function boundsOf(mesh: THREE.InstancedMesh): Bounds {
+  let b = meshBounds.get(mesh);
+  if (b && b.count === mesh.count) return b;
+  const a = mesh.instanceMatrix.array;
+  b = { count: mesh.count, minX: Infinity, maxX: -Infinity, minZ: Infinity, maxZ: -Infinity };
+  for (let i = 0; i < mesh.count; i += 1) {
+    const px = a[i * 16 + 12];
+    const pz = a[i * 16 + 14];
+    if (px < b.minX) b.minX = px;
+    if (px > b.maxX) b.maxX = px;
+    if (pz < b.minZ) b.minZ = pz;
+    if (pz > b.maxZ) b.maxZ = pz;
+  }
+  meshBounds.set(mesh, b);
+  return b;
+}
+
+const zeroScale = new THREE.Matrix4();
 
 function addExclusion(x: number, z: number, r: number, all: boolean) {
-  if (exclusions.some((e) => e.all === all && Math.abs(e.x - x) < 0.5 && Math.abs(e.z - z) < 0.5 && e.r >= r)) return;
-  exclusions.push({ x, z, r, all });
-  const zero = new THREE.Matrix4().makeScale(0, 0, 0);
+  // Duplicate of a disc already in (same kind, same spot, at least as big)? Its centre is
+  // within 0.5 m, so it is indexed in the cell of one of the ±0.5 m corners.
+  const dup = (e: Exclusion) => e.all === all && Math.abs(e.x - x) < 0.5 && Math.abs(e.z - z) < 0.5 && e.r >= r;
+  for (const [cx, cz] of [
+    [x - 0.5, z - 0.5],
+    [x + 0.5, z - 0.5],
+    [x - 0.5, z + 0.5],
+    [x + 0.5, z + 0.5],
+  ])
+    if (exAt(cx, cz)?.some(dup)) return;
+  const ex = { x, z, r, all };
+  exclusions.push(ex);
+  indexExclusion(ex);
+  const zero = zeroScale.makeScale(0, 0, 0);
   for (const mesh of builtMeshes) {
     if (!mesh.parent) {
       builtMeshes.delete(mesh);
       continue;
     }
     if (!all && !mesh.userData.floraTall) continue;
+    // Skip meshes whose instances all lie clear of the disc.
+    const b = boundsOf(mesh);
+    if (Math.max(b.minX - x, x - b.maxX, 0) ** 2 + Math.max(b.minZ - z, z - b.maxZ, 0) ** 2 >= r * r) continue;
     const a = mesh.instanceMatrix.array;
     let hit = false;
     for (let i = 0; i < mesh.count; i += 1) {
@@ -175,6 +233,7 @@ export function levelMesh(level: FloraLevel, list: Placement[]) {
   const mesh = instanced(level.geo, level.material, exclusions.length ? list.filter((p) => !excluded(p.x, p.z, level.tall)) : list, level.shadow);
   mesh.userData.floraTall = level.tall;
   builtMeshes.add(mesh);
+  boundsOf(mesh);
   return mesh;
 }
 
