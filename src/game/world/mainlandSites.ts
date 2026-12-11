@@ -282,6 +282,8 @@ export function getMainlandSites(world: World): MainlandSites {
     "ashcrown-foot-road": ["Ashcrown Ford Bridge", "iron-truss"],
     "town-farm-road": ["Market Bridge", "stone-arch"],
     "lagoon-road": ["Rivermouth Bridge", "covered-wood"],
+    "weir-lane": ["Weir Lane Bridge", "stone-arch"],
+    "town-mill-lane-east": ["Mill Bridge", "stone-arch"],
   };
   for (const e of world.roads.edges) {
     e.bridges.forEach(([s0, s1], k) => {

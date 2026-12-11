@@ -3,8 +3,11 @@ import type { World } from "../../../world/island";
 import type { RoadEdge } from "../../../world/roadNetwork";
 import type { Geo } from "../../props/countryside-geo";
 import { houseGeometry, type HouseSpec } from "../../structures";
-import { masonry, masonryMaterial, measure, mergeVC } from "../foothills/common";
-import { Sink } from "../plateau/common";
+import { masonry, masonryMaterial, measure, mergeVCSteps } from "../foothills/common";
+import { runSteps, type KitSteps } from "../steps";
+import { Pacer, Sink } from "../plateau/common";
+
+export { Pacer };
 import type { KitBuild } from "../types";
 
 /**
@@ -127,9 +130,14 @@ export class Builder {
     return this;
   }
   build(parent: THREE.Object3D, shadow = true) {
-    const out = this.sink.build(parent, shadow);
+    return runSteps(this.buildSteps(parent, shadow));
+  }
+  /** `build`, sliced (merges copied a bounded chunk per step). */
+  *buildSteps(parent: THREE.Object3D, shadow = true): KitSteps<THREE.Mesh[]> {
+    const out = yield* this.sink.buildSteps(parent, shadow);
     if (this.stoneParts.length) {
-      const g = mergeVC(this.stoneParts);
+      yield;
+      const g = yield* mergeVCSteps(this.stoneParts);
       const m = new THREE.Mesh(g, masonryMaterial());
       m.castShadow = shadow;
       m.receiveShadow = true;
@@ -138,6 +146,41 @@ export class Builder {
       this.stoneParts = [];
     }
     return out;
+  }
+}
+
+/**
+ * `computeVertexNormals()` of a non-indexed triangle soup (`pos` → `nrm`), a
+ * bounded chunk per step: cb × ab per triangle stored as f32, then
+ * normalised like `normalizeNormals` — the same values, bit for bit.
+ */
+export function* flatNormalsSteps(pos: ArrayLike<number>, nrm: Float32Array, per = 54_000): KitSteps<void> {
+  const n = pos.length - (pos.length % 9);
+  for (let i = 0; i < n; i += per) {
+    const e = Math.min(n, i + per);
+    for (let t = i; t < e; t += 9) {
+      const ax = pos[t], ay = pos[t + 1], az = pos[t + 2];
+      const bx = pos[t + 3], by = pos[t + 4], bz = pos[t + 5];
+      const cbx = pos[t + 6] - bx, cby = pos[t + 7] - by, cbz = pos[t + 8] - bz;
+      const abx = ax - bx, aby = ay - by, abz = az - bz;
+      const nx = cby * abz - cbz * aby;
+      const ny = cbz * abx - cbx * abz;
+      const nz = cbx * aby - cby * abx;
+      for (let v = 0; v < 9; v += 3) {
+        nrm[t + v] = nx;
+        nrm[t + v + 1] = ny;
+        nrm[t + v + 2] = nz;
+      }
+    }
+    for (let k = i; k < e; k += 3) {
+      const x = nrm[k], y = nrm[k + 1], z = nrm[k + 2];
+      // Vector3.normalize: multiplyScalar(1 / (length || 1)).
+      const r = 1 / (Math.sqrt(x * x + y * y + z * z) || 1);
+      nrm[k] = x * r;
+      nrm[k + 1] = y * r;
+      nrm[k + 2] = z * r;
+    }
+    yield;
   }
 }
 
@@ -160,6 +203,32 @@ export class Facets {
   }
   get empty() {
     return this.pos.length === 0;
+  }
+  /**
+   * `geometry()`, sliced: arrays filled and flat normals computed a bounded
+   * chunk per step (same arithmetic as `computeVertexNormals`, bit for bit).
+   */
+  *geometrySteps(): KitSteps<Geo> {
+    const CH = 60_000;
+    const n = this.pos.length;
+    const pos = new Float32Array(n);
+    const col = new Float32Array(this.col.length);
+    for (let i = 0; i < n; i += CH) {
+      const e = Math.min(n, i + CH);
+      for (let k = i; k < e; k += 1) {
+        pos[k] = this.pos[k];
+        col[k] = this.col[k];
+      }
+      yield;
+    }
+    const nrm = new Float32Array(n);
+    yield* flatNormalsSteps(pos, nrm);
+    const g = new THREE.BufferGeometry();
+    g.setAttribute("position", new THREE.BufferAttribute(pos, 3));
+    g.setAttribute("color", new THREE.BufferAttribute(col, 3));
+    g.setAttribute("normal", new THREE.BufferAttribute(nrm, 3));
+    g.computeBoundingSphere();
+    return g;
   }
   geometry(): Geo {
     const g = new THREE.BufferGeometry();

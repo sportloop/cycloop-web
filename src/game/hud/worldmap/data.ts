@@ -3,6 +3,7 @@ import type { World } from "../../world/island";
 import { CASTLE, CAUSEWAY_VIA, CITY, HOT_SPRINGS, STADIUM, STRAND, TOWN, VILLAGES, VILLAGE_NAMES, VOLCANO, WINERY } from "../../world/mainlandLayout";
 import { RIVER_LINE } from "../../world/mainland";
 import { mapToWorld, REGIONS, type Region } from "../../world/regions";
+import { spokesLighthouse } from "../../world/terrain/spokes";
 import type { EdgeKind } from "../../world/roadNetwork";
 import { polylinePath } from "./contours";
 
@@ -173,8 +174,8 @@ function regionLabels(planned: PlannedArea[]): RegionLabel[] {
   const out: RegionLabel[] = REGIONS.map((r: Region) => ({
     id: r.id,
     name: r.name,
-    sub: r.id === "cycloop" ? "Starter island" : r.id === "mainland" ? "Farms · river valley · castle hill" : "",
-    at: r.id === "mainland" ? ([r.centre.x, r.centre.z + 1400] as XZ) : r.id === "cycloop" ? ([0, 1950] as XZ) : ([r.centre.x, r.centre.z] as XZ),
+    sub: r.id === "cycloop" ? "Starter island" : r.id === "mainland" ? "Farms · river valley · castle hill" : r.id === "spokes" ? "Islets · bridges · lighthouse" : "",
+    at: r.id === "mainland" ? ([r.centre.x, r.centre.z + 1400] as XZ) : r.id === "cycloop" ? ([0, 1950] as XZ) : r.id === "spokes" ? ([r.centre.x + 1700, r.centre.z + 1500] as XZ) : ([r.centre.x, r.centre.z] as XZ),
     size: r.id === "mainland" ? ("xl" as const) : ("lg" as const),
   }));
   out.push(
@@ -202,6 +203,7 @@ function landmarks(world: World, planned: PlannedArea[]): Landmark[] {
     ...VILLAGES.map((v, i): Landmark => ({ id: `village-${i}`, kind: "village", name: VILLAGE_NAMES[i], at: v, tier: 2 })),
   ];
   if (planned.some((p) => p.id === "spokes")) out.push({ id: "spokes-light", kind: "lighthouse", name: "Spokes light", at: mapToWorld(985, 650), planned: true, tier: 1 });
+  else out.push({ id: "spokes-light", kind: "lighthouse", name: "Rimhead Light", at: spokesLighthouse(), tier: 1 });
   return out;
 }
 

@@ -6,8 +6,8 @@ import { rockGeo } from "../../props/landmarks-kit";
 /**
  * Mount Ashcrown's props as painted geometry (vertex colours, local space,
  * ground at y = 0, +Z = front) for the kit baker: wind-bent pines, forest
- * pines, volcanic rocks and cairns, Armco, the KOM gantry, the summit café,
- * the observatory, railings and a campervan.
+ * pines, volcanic rocks and cairns, Armco, the KOM gantry,
+ * railings and a campervan (the summit buildings: buildings.ts).
  */
 
 export const ASH = {
@@ -151,78 +151,6 @@ export function gantryFrame(width: number, height: number): Geo {
   return mergeParts(parts);
 }
 
-/** Summit café / mountain hut: stone ground floor, timber upper, slate roof, terrace. Footprint ~14 × 10 m, front +Z. */
-export function summitCafe(): Geo {
-  const parts: Geo[] = [];
-  const W = 14;
-  const D = 9;
-  parts.push(rbox(W, 3.4, D, "#b8ab96", 0, 0, 0, 0.12));
-  parts.push(rbox(W - 0.6, 2.6, D - 0.6, "#c99a62", 0, 3.4, 0, 0.08));
-  // Pitched slate roof (ridge along X).
-  const roof = new THREE.BufferGeometry();
-  const hw = W / 2 + 0.8;
-  const hd = D / 2 + 0.9;
-  const y0 = 6;
-  const y1 = 9.3;
-  const P = [
-    [-hw, y0, hd], [hw, y0, hd], [hw, y1, 0], [-hw, y0, hd], [hw, y1, 0], [-hw, y1, 0],
-    [hw, y0, -hd], [-hw, y0, -hd], [-hw, y1, 0], [hw, y0, -hd], [-hw, y1, 0], [hw, y1, 0],
-    [-hw, y0, -hd], [-hw, y0, hd], [-hw, y1, 0], [hw, y0, hd], [hw, y0, -hd], [hw, y1, 0],
-  ].flat();
-  roof.setAttribute("position", new THREE.Float32BufferAttribute(P, 3));
-  roof.computeVertexNormals();
-  parts.push(paint(roof, ASH.roofSlate));
-  // Windows (dark) and shutters.
-  for (let k = -2; k <= 2; k += 1) {
-    parts.push(pbox(1.1, 1.2, 0.12, "#2f4a63", k * 2.6, 1.3, D / 2 + 0.02));
-    parts.push(pbox(1.0, 1.0, 0.12, "#2f4a63", k * 2.6, 4.3, D / 2 - 0.28));
-    parts.push(pbox(0.35, 1.2, 0.1, ASH.red, k * 2.6 - 0.75, 4.2, D / 2 - 0.24));
-    parts.push(pbox(0.35, 1.2, 0.1, ASH.red, k * 2.6 + 0.75, 4.2, D / 2 - 0.24));
-  }
-  parts.push(pbox(1.6, 2.4, 0.14, ASH.timberDark, 0, 0, D / 2 + 0.03));
-  // Chimney.
-  parts.push(rbox(0.9, 3.0, 0.9, "#9e9282", W / 2 - 2, 7.2, -1.2, 0.05));
-  // Terrace in front: deck, tables with parasols.
-  parts.push(pbox(W + 2, 0.3, 6, "#a37a52", 0, 0, D / 2 + 3));
-  for (const [tx, tz] of [
-    [-4.5, D / 2 + 2.6],
-    [0, D / 2 + 3.8],
-    [4.5, D / 2 + 2.6],
-  ]) {
-    parts.push(pcyl(0.55, 0.55, 0.08, ASH.white, tx, 1.05, tz, 10));
-    parts.push(pcyl(0.06, 0.06, 1.05, "#555", tx, 0.3, tz, 5));
-    parts.push(pcyl(0.05, 0.05, 2.4, "#ddd", tx, 0.3, tz, 5));
-    const umb = new THREE.ConeGeometry(1.7, 0.7, 8);
-    parts.push(at(paint(umb, tx === 0 ? ASH.red : "#f2c84b"), tx, 2.9, tz));
-    for (const a of [0, Math.PI]) parts.push(rbox(0.45, 0.5, 0.45, ASH.timber, tx + Math.cos(a) * 0.9, 0.3, tz + Math.sin(a) * 0.9, 0.05));
-  }
-  // Bike rack.
-  for (let k = 0; k < 6; k += 1) parts.push(prod(v3(-W / 2 + 1 + k * 0.7, 0.3, D / 2 + 6.4), v3(-W / 2 + 1 + k * 0.7, 1.0, D / 2 + 6.4), 0.04, "#444", 5));
-  parts.push(prod(v3(-W / 2 + 0.8, 1.0, D / 2 + 6.4), v3(-W / 2 + 4.8, 1.0, D / 2 + 6.4), 0.04, "#444", 5));
-  return mergeParts(parts);
-}
-
-/** The observatory: drum with a white dome and an open slit, a little annex. ~12 m. */
-export function observatory(): Geo {
-  const parts: Geo[] = [];
-  parts.push(pcyl(6.2, 6.6, 5, "#d9d3c6", 0, 0, 0, 20));
-  parts.push(pcyl(6.5, 6.5, 0.4, "#b5ada0", 0, 5, 0, 20));
-  const dome = new THREE.SphereGeometry(6.2, 20, 10, 0, Math.PI * 2, 0, Math.PI / 2);
-  parts.push(at(paint(dome, ASH.dome), 0, 5.4, 0));
-  // Slit: a dark band over the dome (towards +Z).
-  for (let k = 0; k < 7; k += 1) {
-    const a = (k / 6) * (Math.PI / 2 - 0.12);
-    parts.push(at(paint(new THREE.BoxGeometry(1.4, 0.5, 0.4), "#28313d"), 0, 5.4 + Math.sin(a) * 6.2, Math.cos(a) * 6.22));
-  }
-  parts.push(rbox(7, 3.4, 5, "#d9d3c6", 7.5, 0, -1, 0.1));
-  parts.push(pbox(7.6, 0.3, 5.6, "#8e8a85", 7.5, 3.4, -1));
-  parts.push(pbox(1.1, 2.2, 0.12, "#3a4656", 7.5, 0, 1.55));
-  // Mast with antennae.
-  parts.push(prod(v3(10, 3.6, -2.6), v3(10, 12, -2.6), 0.08, "#9aa2ab", 5));
-  parts.push(prod(v3(9.2, 10.5, -2.6), v3(10.8, 10.5, -2.6), 0.05, "#9aa2ab", 5));
-  return mergeParts(parts);
-}
-
 /** A campervan (front +Z). */
 export function campervan(rng: () => number): Geo {
   const body = ["#f4f1ea", "#9fd3e0", "#f2c84b", "#e9a46b"][Math.floor(rng() * 4)];
@@ -242,7 +170,8 @@ export function campervan(rng: () => number): Geo {
   }
   // Awning + camping chairs.
   parts.push(pbox(0.1, 0.06, 3.2, "#777", 1.2, 2.5, -0.4));
-  parts.push(pbar(v3(1.2, 2.5, -0.4), v3(3.4, 2.1, -0.4), 3.2, "#e2483d", 0.05));
+  parts.push(pbar(v3(1.1, 2.55, -0.4), v3(3.3, 2.15, -0.4), 0.06, "#e2483d", 3.2));
+  for (const z of [-1.9, 1.1]) parts.push(prod(v3(3.25, 0, z), v3(3.25, 2.15, z), 0.035, "#777", 5));
   for (const z of [-1.2, 0.4]) parts.push(rbox(0.5, 0.45, 0.5, "#2f7fd1", 2.6, 0, z, 0.05));
   return mergeParts(parts);
 }

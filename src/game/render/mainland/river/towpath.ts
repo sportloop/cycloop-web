@@ -7,6 +7,7 @@ import { Scatter } from "./dressing";
 import { dressingMaterial, riverWaterMaterial, tickRiverTime, towpathMaterial } from "./materials";
 import { Collector, chimney, gableRoof, gableWall, trs, wallLantern, windowParts } from "./parts";
 import { fixWinding } from "./river";
+import { runSteps, type KitSteps } from "../steps";
 import { PathWindow, clamp, createRng, lowerBound, nearestOnStations, resample, sampleAt, type Stations } from "./util";
 
 /**
@@ -373,6 +374,11 @@ export type TowpathBuild = KitBuild & {
  * from the carved channel.
  */
 export function buildTowpath(ctx: SiteContext, spec: TowpathSpec, plan: TowpathPlan = planTowpath(ctx, spec)): TowpathBuild {
+  return runSteps(towpathSteps(ctx, spec, plan));
+}
+
+/** `buildTowpath`, sliced (mainland/steps.ts): bounded pieces of work between yields — same result. */
+export function* towpathSteps(ctx: SiteContext, spec: TowpathSpec, plan: TowpathPlan = planTowpath(ctx, spec)): KitSteps<TowpathBuild> {
   const st = plan.stations;
   const L = plan.length;
   const W = plan.width;
@@ -406,6 +412,7 @@ export function buildTowpath(ctx: SiteContext, spec: TowpathSpec, plan: TowpathP
       const c = edge ? edgeTint : new THREE.Color(1, 1, 1).multiplyScalar(0.97 + 0.03 * Math.cos(a * 2));
       sCol.set([c.r, c.g, c.b], i * 3);
     }
+    if (k % 50 === 49) yield;
   }
   const sIdx = new Uint32Array((st.count - 1) * (A - 1) * 6);
   let o = 0;
@@ -423,9 +430,11 @@ export function buildTowpath(ctx: SiteContext, spec: TowpathSpec, plan: TowpathP
   surfGeo.setAttribute("uv", new THREE.BufferAttribute(sUv, 2));
   surfGeo.setAttribute("color", new THREE.BufferAttribute(sCol, 3));
   surfGeo.setIndex(new THREE.BufferAttribute(sIdx, 1));
+  yield;
   fixWinding(surfGeo);
   surfGeo.computeVertexNormals();
   surfGeo.computeBoundingSphere();
+  yield;
   const surface = new THREE.Mesh(surfGeo, towpathMaterial());
   surface.name = "towpath-surface";
   surface.receiveShadow = true;
@@ -462,7 +471,9 @@ export function buildTowpath(ctx: SiteContext, spec: TowpathSpec, plan: TowpathP
       }
       return r;
     };
-    rings.forEach((s, r) => {
+    for (let r = 0; r < rings.length; r += 1) {
+      const s = rings[r];
+      if (r % 150 === 149) yield;
       const p = sampleAt(st, s);
       const lvl = canal.levelAt(s);
       const rough = roughAt(s);
@@ -477,7 +488,7 @@ export function buildTowpath(ctx: SiteContext, spec: TowpathSpec, plan: TowpathP
         const depth = Math.min(lvl - ctx.heightAt(x, z), 1.4 * (1 - Math.pow(Math.abs(lat) / (half + 0.3), 6)) + 0.12);
         wa.set([s, lat, depth, rough], i * 4);
       }
-    });
+    }
     const wi = new Uint32Array((rings.length - 1) * (cols - 1) * 6);
     let q = 0;
     for (let r = 0; r < rings.length - 1; r += 1)
@@ -533,6 +544,7 @@ export function buildTowpath(ctx: SiteContext, spec: TowpathSpec, plan: TowpathP
         const g = quads.flush();
         if (g) collector.add(doubleSidedQuads(g), chunkStart);
         chunkStart = s1;
+        if (r % 100 === 99) yield;
       }
     }
     // Chamber step walls (the vertical drop face at the upper gate) + end walls.
@@ -547,7 +559,9 @@ export function buildTowpath(ctx: SiteContext, spec: TowpathSpec, plan: TowpathP
     endWall(L - 0.01, canal.copingAt(L), canal.levelAt(L) - 1);
 
     // Locks: gates + cottage.
-    canal.locks.forEach((l, i) => {
+    for (let i = 0; i < canal.locks.length; i += 1) {
+      const l = canal.locks[i];
+      yield;
       reserved.push({ s0: l.s0 - 30, s1: l.s1 + 30 });
       const upS = l.upperAtStart ? l.s0 : l.s1;
       const lowS = l.upperAtStart ? l.s1 : l.s0;
@@ -593,7 +607,7 @@ export function buildTowpath(ctx: SiteContext, spec: TowpathSpec, plan: TowpathP
         collector.addGlowAll(cot.glow, m, l.s);
         reserved.push({ s0: l.s - 9, s1: l.s + 9 });
       }
-    });
+    }
 
     // Moorings: boat sites along the towpath-side bank in the pounds.
     const nBoats = spec.canal?.boats ?? Math.round(L / 250);
@@ -612,6 +626,7 @@ export function buildTowpath(ctx: SiteContext, spec: TowpathSpec, plan: TowpathP
         const bl = off - sg * (half + 0.3);
         collector.addAll(bollard(), trs(q.x + q.rx * bl, canal.copingAt(s + ds), q.z + q.rz * bl, 0), s + ds);
       }
+      yield;
     }
   } else if (spec.water) {
     const wtr = spec.water;
@@ -631,6 +646,7 @@ export function buildTowpath(ctx: SiteContext, spec: TowpathSpec, plan: TowpathP
         const bz = q.z + q.rz * bl;
         collector.addAll(bollard(), trs(bx, ctx.heightAt(bx, bz), bz, 0), s + ds);
       }
+      yield;
     }
   }
 
@@ -645,6 +661,7 @@ export function buildTowpath(ctx: SiteContext, spec: TowpathSpec, plan: TowpathP
     const heading = Math.atan2(-land * p.rx, -land * p.rz);
     collector.addAll(bench(), trs(x, ctx.heightAt(x, z), z, heading), s);
     collector.add(pbox(2.2, 0.04, 1.2, "#d8c49a", 0, 0, 0).applyMatrix4(trs(x, ctx.heightAt(x, z) + 0.02, z, heading)), s);
+    yield;
   }
   const mp = spec.milepostSpacing ?? 1609.344;
   if (mp > 0) {
@@ -656,13 +673,16 @@ export function buildTowpath(ctx: SiteContext, spec: TowpathSpec, plan: TowpathP
       // Plate faces along the path, angled to the towpath.
       const heading = Math.atan2(-land * p.rx + p.tx * 0.6, -land * p.rz + p.tz * 0.6);
       collector.addAll(milepost((spec.milepostStart ?? 1) + k), trs(x, ctx.heightAt(x, z), z, heading), s);
+      yield;
     }
   }
 
   // ---------------------------------------------------------------- hedges + verge flowers
   if (spec.hedges !== false) {
     let gapUntil = -1;
+    let n = 0;
     for (let s = 3; s < L - 3; s += 5.6) {
+      if (++n % 100 === 0) yield;
       if (reserved.some((r) => s > r.s0 + 18 && s < r.s1 - 18)) continue;
       if (s < gapUntil) continue;
       if (rng() < 0.03) {
@@ -682,7 +702,9 @@ export function buildTowpath(ctx: SiteContext, spec: TowpathSpec, plan: TowpathP
       }
     }
   }
+  let nf = 0;
   for (let s = 4; s < L; s += 6 + rng() * 14) {
+    if (++nf % 100 === 0) yield;
     const p = sampleAt(st, s);
     const lat = land * (W / 2 + 0.6 + rng() * 1.2);
     const x = p.x + p.rx * lat;
@@ -690,8 +712,10 @@ export function buildTowpath(ctx: SiteContext, spec: TowpathSpec, plan: TowpathP
     scatter.add({ kind: rng() < 0.6 ? "daisies" : "poppies", s, x, y: ctx.heightAt(x, z), z, ry: rng() * 6, scale: 0.8 + rng() * 0.5 });
   }
 
-  const statics = collector.build("towpath-static");
+  yield;
+  const statics = yield* collector.buildSteps("towpath-static");
   group.add(statics.group);
+  yield;
   const dressing = scatter.build("towpath-dressing");
   group.add(dressing.object);
 
@@ -699,11 +723,14 @@ export function buildTowpath(ctx: SiteContext, spec: TowpathSpec, plan: TowpathP
   let boats: THREE.BatchedMesh | null = null;
   const boatIds: number[] = [];
   if (boatSites.length) {
-    const geos = BOAT_SCHEMES.map((sch, i) => {
-      const g = narrowboatGeometry(sch, i);
+    const geos: Geo[] = [];
+    for (let i = 0; i < BOAT_SCHEMES.length; i += 1) {
+      yield;
+      const g = narrowboatGeometry(BOAT_SCHEMES[i], i);
       g.setAttribute("aSway", new THREE.BufferAttribute(new Float32Array(g.attributes.position.count), 1));
-      return g;
-    });
+      geos.push(g);
+    }
+    yield;
     let verts = 0;
     for (const g of geos) verts += g.attributes.position.count;
     boats = new THREE.BatchedMesh(boatSites.length, verts, 0, dressingMaterial(true));
@@ -721,6 +748,7 @@ export function buildTowpath(ctx: SiteContext, spec: TowpathSpec, plan: TowpathP
     });
     boats.computeBoundingSphere();
     group.add(boats);
+    yield;
   }
 
   // ---------------------------------------------------------------- windowing

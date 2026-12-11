@@ -7,6 +7,9 @@ import { MAINLAND_JUNCTIONS as MJ, MAINLAND_ROADS as MR } from "./mainlandRoads"
 import { cadenceRoutes } from "./routes/cadence";
 import { ashcrownRoutes } from "./routes/ashcrown";
 import { featureRoutes } from "./routes/features";
+import { spokesRoutes } from "./routes/spokes";
+import { hollowpineRoutes } from "./routes/hollowpine";
+import { tourRoutes } from "./routes/tour";
 
 /**
  * Routes are data over the road graph (world/roadNetwork.ts): an ordered,
@@ -50,6 +53,14 @@ export type RouteDefinition = {
    * climbs stay with their direction.
    */
   mirrorSprints?: MirrorSprint[];
+  /**
+   * Also reuse every other route's segments this route rides the same way
+   * over the same road (after every route's own segments exist; overlaps:
+   * climbs first, then sprints, `SEGMENT_GAP` apart). The Tour of Cycloopia
+   * rides every road once, so it collects the island's and mainland's
+   * classic climbs and sprints.
+   */
+  borrowSegments?: boolean;
 };
 
 export type MirrorSprint = { of: string; id: string; name: string };
@@ -414,13 +425,20 @@ export const ROUTE_DEFINITIONS: RouteDefinition[] = [
     reverse: true,
     /**
      * Picked from the reversed profile:
-     * - Village Wall: straight off the tarmac up the farm track behind the
-     *   village, ~12% for 460 m (13 → 68 m) — the forward descent.
+     * - Village Wall: up the village street (the loop) and straight on up
+     *   the farm track behind the village, ~8% for 690 m (12 → 67 m) — the
+     *   forward descent.
      * - Pasture Climb: up across the open pasture to the mountain's foot,
      *   810 m at ~9% (29 → 103 m) — the forward route's fast descent.
      */
     segments: (_route, legs) => [
-      segmentOn(legs, { id: "village-wall", name: "Village Wall", kind: "climb" }, FARM_GRAVEL, 3380, 2917),
+      {
+        id: "village-wall",
+        name: "Village Wall",
+        kind: "climb",
+        start: routeDistanceOn(legs, LOOP_ROAD, 6330),
+        end: routeDistanceOn(legs, FARM_GRAVEL, 2900),
+      },
       segmentOn(legs, { id: "pasture-climb", name: "Pasture Climb", kind: "climb" }, FARM_GRAVEL, 1930, 1120),
     ],
     /** The flat estate lane at the mountain's foot, towards the orchards (the forward Foothill Lane Sprint backwards). */
@@ -592,6 +610,12 @@ export const ROUTE_DEFINITIONS: RouteDefinition[] = [
   ...ashcrownRoutes(),
   // Gorge & Dam, Clifftop Classic, Saltwind & Saltings and their reverses (world/routes/features.ts).
   ...featureRoutes(),
+  // The Spokes: Spokes Island Hop and its reverse (world/routes/spokes.ts).
+  ...spokesRoutes(),
+  // Hollowpine: Hollowpine Lakes, Logging Trail, Bridge to Bridge and reverses (world/routes/hollowpine.ts).
+  ...hollowpineRoutes(),
+  // Tour of Cycloopia: every road once (world/routes/tour.ts, world/grandTour.ts).
+  ...tourRoutes(),
 ];
 
 // ---------------------------------------------------------------------------
@@ -881,6 +905,42 @@ function onLegs(legs: BuiltLeg[], length: number, edge: string, s: number, near:
   return best;
 }
 
+/** Route positions where `legs` ride `edge` at `s` in direction `dir`. */
+function onLegsDir(legs: BuiltLeg[], length: number, edge: string, s: number, dir: 1 | -1): number[] {
+  const out: number[] = [];
+  for (const leg of legs) {
+    if (leg.edge !== edge || leg.dir !== dir) continue;
+    const raw = leg.dir * (s - leg.edgeFrom);
+    const u = leg.closed ? wrap(raw, leg.edgeLength) : raw;
+    if (u < -1e-6 || u > leg.span + 1e-6) continue;
+    out.push(wrap(leg.routeFrom + (u / (leg.span || 1)) * (leg.routeTo - leg.routeFrom), length));
+  }
+  return out;
+}
+
+/**
+ * `src` (a segment of `other`) on `route`: the same stretch of road ridden
+ * the same way (start, middle and end on the same edges, same direction, about
+ * the same length). Null if `route` doesn't ride it so.
+ */
+function borrowSegment(route: Route, legs: BuiltLeg[], other: Route, otherLegs: BuiltLeg[], src: SegmentDefinition): SegmentDefinition | null {
+  const len = src.end - src.start;
+  if (!(len > 0)) return null;
+  const a = edgeAtRoute(otherLegs, other.length, src.start);
+  const m = edgeAtRoute(otherLegs, other.length, (src.start + src.end) / 2);
+  const b = edgeAtRoute(otherLegs, other.length, src.end);
+  if (!a || !m || !b) return null;
+  for (const start of onLegsDir(legs, route.length, a.edge, a.s, a.dir)) {
+    for (const end of onLegsDir(legs, route.length, b.edge, b.s, b.dir)) {
+      if (end <= start || Math.abs(end - start - len) > 0.1 * len) continue;
+      const mid = edgeAtRoute(legs, route.length, (start + end) / 2);
+      if (!mid || mid.edge !== m.edge || mid.dir !== m.dir || Math.abs(mid.s - m.s) > 0.1 * len + 20) continue;
+      return { id: src.id, name: src.name, kind: src.kind, start, end };
+    }
+  }
+  return null;
+}
+
 /** Edge position of a route position. */
 function edgeAtRoute(legs: BuiltLeg[], length: number, pos: number) {
   const p = wrap(pos, length);
@@ -939,6 +999,19 @@ export function buildRoutes(roads: RoadNetwork, input: RouteDefinition[] = ROUTE
       const i1 = Math.min(route.count, Math.round(leg.routeTo / route.step));
       surfaces.fill(code, i0, i1);
     }
+    // Stretches of an edge on another surface (the crit's pavé).
+    for (const leg of legs) {
+      const runs = roads.edge(leg.edge)?.surfaceRuns;
+      if (!runs) continue;
+      const i0 = Math.max(0, Math.round(leg.routeFrom / route.step));
+      const i1 = Math.min(route.count, Math.round(leg.routeTo / route.step));
+      for (let i = i0; i < i1; i += 1) {
+        const raw = leg.edgeFrom + leg.dir * ((i * route.step - leg.routeFrom) / (leg.routeTo - leg.routeFrom || 1)) * leg.span;
+        const s = leg.closed ? wrap(raw, leg.edgeLength) : raw;
+        const run = runs.find((r) => s >= r.from && s <= r.to);
+        if (run) surfaces[i] = SURFACE_CODES[run.surface];
+      }
+    }
     route.surfaces = surfaces;
     if (legs.some((l) => (roads.edge(l.edge)?.style.half ?? 4) !== 4)) {
       const halves = new Float32Array(route.count).fill(4);
@@ -970,6 +1043,28 @@ export function buildRoutes(roads: RoadNetwork, input: RouteDefinition[] = ROUTE
       }
       route.banks = banks;
     }
+    // Banked track (the velodrome): grade along the track from its level, not
+    // from the riders' line rising and falling with the banking.
+    for (const leg of legs) {
+      const e = roads.edge(leg.edge);
+      if (!e?.level) continue;
+      const L = e.line;
+      const len = L.closed ? L.count * L.step : (L.count - 1) * L.step;
+      const lv = (s: number) => {
+        const f = (L.closed ? wrap(s, len) : Math.max(0, Math.min(len, s))) / L.step;
+        const k = Math.min(L.count - 1, Math.floor(f));
+        const k1 = L.closed ? (k + 1) % L.count : Math.min(L.count - 1, k + 1);
+        return e.level![k] + (e.level![k1] - e.level![k]) * (f - k);
+      };
+      const i0 = Math.max(0, Math.round(leg.routeFrom / route.step));
+      const i1 = Math.min(route.count, Math.round(leg.routeTo / route.step));
+      for (let i = i0; i < i1; i += 1) {
+        const s = leg.edgeFrom + leg.dir * ((i * route.step - leg.routeFrom) / (leg.routeTo - leg.routeFrom || 1)) * leg.span;
+        const a = lv(s - leg.dir * route.step);
+        const b = lv(s + leg.dir * route.step);
+        if (Number.isFinite(a) && Number.isFinite(b)) route.grades[i] = (b - a) / (2 * route.step);
+      }
+    }
     route.segments = typeof def.segments === "function" ? def.segments(route, legs) : def.segments.map((s) => ({ ...s }));
     routes.push(route);
     byId.set(def.id, route);
@@ -993,6 +1088,74 @@ export function buildRoutes(roads: RoadNetwork, input: RouteDefinition[] = ROUTE
       if (!clash) added.push(seg);
     }
     if (added.length) route.segments = [...route.segments, ...added].sort((a, b) => a.start - b.start);
+  }
+  // Other routes' segments over the same road the same way (the Tour of Cycloopia).
+  const borrowed = new Map<string, SegmentDefinition[]>();
+  for (const def of defs) {
+    if (!def.borrowSegments) continue;
+    const route = byId.get(def.id)!;
+    const legs = legsById.get(def.id)!;
+    const ids = new Set(route.segments.map((t) => t.id));
+    const found: SegmentDefinition[] = [];
+    for (const other of routes) {
+      if (other.id === def.id || defById.get(other.id)?.borrowSegments) continue;
+      for (const src of other.segments) {
+        if (ids.has(src.id)) continue;
+        const seg = borrowSegment(route, legs, other, legsById.get(other.id)!, src);
+        if (!seg) continue;
+        ids.add(src.id);
+        found.push(seg);
+      }
+    }
+    borrowed.set(def.id, found);
+  }
+  for (const def of defs) {
+    const found = borrowed.get(def.id);
+    if (!found || def.reverse) continue;
+    // A borrowing pair (the route and its exact mirror) is picked together, so
+    // flat sprints come in twins and no climb is the other one's descent segment.
+    const A = byId.get(def.id)!;
+    const oppDef = def.oppositeId ? defById.get(def.oppositeId) : undefined;
+    const pair = oppDef && borrowed.has(oppDef.id) && isMirror(def, oppDef) ? byId.get(oppDef.id)! : null;
+    const L = A.length;
+    const flip = (t: SegmentDefinition) => ({ start: L - t.end, end: L - t.start });
+    const avg = (r: Route, t: { start: number; end: number }) => (r.elevationAt(t.end) - r.elevationAt(t.start)) / (t.end - t.start);
+    const overlap = (a: { start: number; end: number }, b: { start: number; end: number }) => Math.min(a.end, b.end) - Math.max(a.start, b.start);
+    const kept = new Map<Route, SegmentDefinition[]>([[A, [...A.segments]]]);
+    const pool: { r: Route; seg: SegmentDefinition }[] = found.map((seg) => ({ r: A, seg }));
+    if (pair) {
+      kept.set(pair, [...pair.segments]);
+      for (const seg of borrowed.get(pair.id)!) pool.push({ r: pair, seg });
+    }
+    const other = (r: Route) => (r === A ? pair : A);
+    const fits = (r: Route, t: SegmentDefinition) => !kept.get(r)!.some((u) => t.start < u.end + SEGMENT_GAP && t.end > u.start - SEGMENT_GAP);
+    // A segment going down where the other way is a kept climb.
+    const undercuts = (r: Route, t: SegmentDefinition) => {
+      const o = other(r);
+      return !!o && avg(r, t) <= -0.01 && kept.get(o)!.some((c) => c.kind === "climb" && overlap(flip(c), t) > 0.3 * (c.end - c.start));
+    };
+    const byLength = (a: { seg: SegmentDefinition }, b: { seg: SegmentDefinition }) => b.seg.end - b.seg.start - (a.seg.end - a.seg.start);
+    for (const { r, seg } of pool.filter((c) => c.seg.kind === "climb").sort(byLength)) {
+      if (fits(r, seg)) kept.get(r)!.push(seg);
+    }
+    for (const { r, seg } of pool.filter((c) => c.seg.kind === "sprint").sort(byLength)) {
+      if (kept.get(r)!.includes(seg) || !fits(r, seg) || undercuts(r, seg)) continue;
+      const o = other(r);
+      if (o && Math.abs(avg(r, seg)) <= FLAT_SPRINT_GRADE) {
+        // Flat: only with its twin the other way round (already kept, or added now).
+        const len = seg.end - seg.start;
+        const twinOf = (t: SegmentDefinition) => t.kind === "sprint" && overlap(t, flip(seg)) > 0.9 * len && Math.abs(avg(o, t)) <= FLAT_SPRINT_GRADE && (t.id === seg.id || t.name !== seg.name);
+        if (kept.get(o)!.some(twinOf)) {
+          kept.get(r)!.push(seg);
+          continue;
+        }
+        const twin = pool.find((c) => c.r === o && twinOf(c.seg) && fits(o, c.seg) && !undercuts(o, c.seg));
+        if (!twin) continue;
+        kept.get(r)!.push(seg);
+        kept.get(o)!.push(twin.seg);
+      } else kept.get(r)!.push(seg);
+    }
+    for (const [r, segs] of kept) r.segments = segs.sort((a, b) => a.start - b.start);
   }
   const fallback = routes[0];
   /** U-turns between exact mirrors map d ↔ L − d (exact, even on roads ridden twice). */

@@ -7,22 +7,27 @@ import type { RoadEdge, RoadNetwork } from "../world/roadNetwork";
 import type { SignagePlan } from "../world/signage";
 import type { SegmentDefinition } from "../core/segments";
 import { castleClimbSteps, marketTownSteps, type KitLamp } from "./mainland/castle";
-import { buildHotSprings, buildLavaField, buildRailTrack, buildRailTunnelPortal, buildRailwayViaduct, buildVineyardTerraces, buildWindFarm, buildWinery } from "./mainland/foothills";
-import { buildAirfield, buildLevelCrossing, buildStadium, buildStradeDressing, buildVillage, type VillageStyle } from "./mainland/plateau";
-import { buildBridge, buildTowpath, buildWatermill, buildWeir, planTowpath, riverSteps } from "./mainland/river";
+import { buildHotSprings, lavaFieldSteps, buildRailTrack, buildRailTunnelPortal, railwayViaductSteps, buildVineyardTerraces, buildWindFarm, buildWinery } from "./mainland/foothills";
+import { airfieldSteps, buildLevelCrossing, buildStadium, buildStradeDressing, type VillageStyle } from "./mainland/plateau";
+import { villageSteps } from "./mainland/plateau/village";
+import { buildBridge, buildWatermill, buildWeir, planTowpath, riverSteps, towpathSteps } from "./mainland/river";
 import { buildSegmentFurniture, signageSteps } from "./mainland/signage";
 import { causewayKit } from "./mainland/causeway";
 import { featureKitFactories, featureRiverClear } from "./mainland/features";
 import { crossingSchedule, gapsFieldKits, gapsRailwayKits } from "./mainland/gaps";
 import { AIRFIELD_ROAD_OFFSET } from "../world/roads/gaps";
+import { GRAND_TOUR_ROADS } from "../world/roads/grandTour";
 import { velodrome } from "../world/roads/cadence";
 import { cadenceKits } from "./mainland/cadence";
 import { ashcrownKitFactories } from "./mainland/ashcrown";
+import { spokesKitFactories } from "./mainland/spokes";
+import { hollowpineKitFactories } from "./mainland/hollowpine";
 import type { KitSteps } from "./mainland/steps";
-import { mainlandSignagePlan } from "./workers/signagePlan";
+import { mainlandSignagePlan, mainlandSignagePlanSteps } from "./workers/signagePlan";
 import { streamWorkers } from "./workers/pool";
 import type { KitBuild, SiteContext } from "./mainland/types";
 import { bridgeName } from "./roadBridges";
+import { roadDistanceOf, trimmed } from "./roadClearance";
 
 /**
  * Every mainland feature kit, placed from the world's site descriptors
@@ -182,6 +187,9 @@ const CROSSING_RAIL = 320;
 // Kits
 // ---------------------------------------------------------------------------
 
+/** Kits made of long strips beside roads: cut where (other) roads run through them (render/roadClearance.ts). */
+const TRIMMED = /^(airfield$|bridge:|spokes:.*bridge|hollowpine:.*bridge|feature:(pier-head|cove|gorge)|cadence-city:|cadence-hill|cadence-waterfront|winery$)/;
+
 export function mainlandKitFactories(world: World): MainlandKitFactory[] {
   const S = getMainlandSites(world);
   const kits: MainlandKitFactory[] = [];
@@ -255,7 +263,7 @@ export function mainlandKitFactories(world: World): MainlandKitFactory[] {
       at: c,
       reach: extent(t.path, c),
       view: 900,
-      build: (ctx) => {
+      build: function* (ctx) {
         const levelAt = (x: number, z: number) => {
           const r = riverAt(x, z, 120);
           return r ? r.water : riverWaterAt(t.riverS[0]);
@@ -269,7 +277,7 @@ export function mainlandKitFactories(world: World): MainlandKitFactory[] {
           benches: 3,
         };
         const plan = planTowpath(ctx, spec);
-        const b = buildTowpath(ctx, spec, plan);
+        const b = yield* towpathSteps(ctx, spec, plan);
         // The road network draws the towpath's running surface (towpath material); drop the kit's own.
         const surf = b.object.getObjectByName("towpath-surface");
         surf?.parent?.remove(surf);
@@ -283,6 +291,8 @@ export function mainlandKitFactories(world: World): MainlandKitFactory[] {
     const town = S.townSquare;
     const climb = edgePath(world, MR.castleClimb, 0, Infinity, 3);
     const loop = edgePath(world, MR.courtyard, 0, Infinity, 3);
+    // Castle Ridge Road (Grand Tour) leaves the courtyard by a postern gate.
+    const ridge = world.roads.edge(GRAND_TOUR_ROADS.castleRidge) ? [edgePath(world, GRAND_TOUR_ROADS.castleRidge, 0, 400, 3)] : [];
     const valleyAt = nearestOn(world, MR.valley, town.centre.x, town.centre.z);
     const valley = edgePath(world, MR.valley, valleyAt.s - 420, valleyAt.s + 420, 3);
     const farm = edgePath(world, MR.farmRoad, 0, 420, 3);
@@ -305,7 +315,7 @@ export function mainlandKitFactories(world: World): MainlandKitFactory[] {
       at: S.castle.top,
       reach: 420,
       view: 3200,
-      build: (ctx) => castleClimbSteps(ctx, { climb, summitLoop: loop, roadWidth: 7, gateAt: 300, housesFrom: 200, housesTo: 360 }),
+      build: (ctx) => castleClimbSteps(ctx, { climb, summitLoop: loop, exits: ridge, roadWidth: 7, gateAt: 300, housesFrom: 200, housesTo: 360 }),
     });
   }
 
@@ -338,14 +348,29 @@ export function mainlandKitFactories(world: World): MainlandKitFactory[] {
       build: (ctx) => buildVineyardTerraces(ctx, { polygon: poly, keepClear: [climb, lane], clearance: 6.5 }),
     });
     // Winery faces the arriving climb (its forecourt opens towards the road's end).
-    const end = climb[climb.length - 1];
-    const heading = Math.atan2(end.x - wc.x, end.z - wc.z);
+    // Winery Lane runs on over the hilltop: stand the buildings beside the roads, at the nearest spot that fits.
+    const roadDistance = roadDistanceOf(world, 60);
+    const spot = { x: wc.x, z: wc.z };
+    let score = -Infinity;
+    for (let r = 0; r <= 60; r += 4)
+      for (let k = 0; k < 24; k += 1) {
+        const x = wc.x + Math.cos((k / 24) * Math.PI * 2) * r;
+        const z = wc.z + Math.sin((k / 24) * Math.PI * 2) * r;
+        const s = Math.min(34, roadDistance(x, z)) * 2 - r;
+        if (s > score) {
+          score = s;
+          spot.x = x;
+          spot.z = z;
+        }
+      }
+    const near = nearestRoad(world, spot.x, spot.z);
+    const heading = Math.atan2(near.x - spot.x, near.z - spot.z);
     add({
       id: "winery",
-      at: wc,
+      at: spot,
       reach: 60,
       view: 2600,
-      build: (ctx) => buildWinery(ctx, { position: { x: wc.x, z: wc.z }, heading, keepClear: [...climb.slice(-60), ...lane.slice(0, 60)] }),
+      build: (ctx) => buildWinery(ctx, { position: spot, heading, keepClear: [...climb.slice(-60), ...lane.slice(0, 60)] }),
     });
   }
 
@@ -362,7 +387,7 @@ export function mainlandKitFactories(world: World): MainlandKitFactory[] {
       at: vc,
       reach: extent(deck, vc) + 200,
       view: 3200,
-      build: (ctx) => buildRailwayViaduct(ctx, { path: deck, train: false }),
+      build: (ctx) => railwayViaductSteps(ctx, { path: deck, train: false }),
     });
     // Termini, the shuttle, the city-side viaduct.
     for (const k of gapsRailwayKits(world, S)) add(k);
@@ -418,7 +443,7 @@ export function mainlandKitFactories(world: World): MainlandKitFactory[] {
     });
     const lf = S.lavaField;
     const lc = centroid(lf.polygon);
-    add({ id: "lava-field", at: lc, reach: extent(lf.polygon, lc), view: 2500, build: (ctx) => buildLavaField(ctx, { polygon: lf.polygon, cell: 5, bouldersPerHa: 14, shrubsPerHa: 6 }) });
+    add({ id: "lava-field", at: lc, reach: extent(lf.polygon, lc), view: 2500, build: (ctx) => lavaFieldSteps(ctx, { polygon: lf.polygon, cell: 5, bouldersPerHa: 14, shrubsPerHa: 6, roadDistance: (x, z) => world.traffic.edgeDistance(x, z, 40) }) });
     const hs = S.hotSprings;
     const road = nearestRoad(world, hs.centre.x, hs.centre.z);
     add({
@@ -475,7 +500,7 @@ export function mainlandKitFactories(world: World): MainlandKitFactory[] {
         at: v.centre,
         reach: 160,
         view: 2400,
-        build: (ctx) => buildVillage(ctx, { centre: v.centre, roadPath, style: styles[v.index % 3], name: v.name, roadWidth: 8, piazzaSide }),
+        build: (ctx) => villageSteps(ctx, { centre: v.centre, roadPath, style: styles[v.index % 3], name: v.name, roadWidth: 8, piazzaSide }),
       });
       // Village sprint: the line just past the piazza (the kit's sprint-marker spot), 300 m long.
       const line = at.s + 40;
@@ -500,7 +525,7 @@ export function mainlandKitFactories(world: World): MainlandKitFactory[] {
       reach: af.length / 2,
       view: 2800,
       // Airfield Lane runs along the east side (world/roads/gaps.ts); the gate faces it.
-      build: (ctx) => buildAirfield(ctx, { strip: { start: af.ends[0], end: af.ends[1] }, roadSide: 1, roadOffset: AIRFIELD_ROAD_OFFSET, roadWidth: 7, stripWidth: af.width }),
+      build: (ctx) => airfieldSteps(ctx, { strip: { start: af.ends[0], end: af.ends[1] }, roadSide: 1, roadOffset: AIRFIELD_ROAD_OFFSET, roadWidth: 7, stripWidth: af.width }),
     });
 
     const lc = S.levelCrossing;
@@ -549,7 +574,7 @@ export function mainlandKitFactories(world: World): MainlandKitFactory[] {
         );
         while (!done) yield;
       }
-      plan ??= mainlandSignagePlan(world, S);
+      plan ??= yield* mainlandSignagePlanSteps(world, S);
       yield;
       return yield* signageSteps(ctx, plan);
     },
@@ -567,6 +592,18 @@ export function mainlandKitFactories(world: World): MainlandKitFactory[] {
   // --- Mount Ashcrown: road dressing, hairpins, boards, summit (render/mainland/ashcrown) ---
   for (const k of ashcrownKitFactories(world)) add(k);
 
+  // --- The Spokes: stone viaducts, timber trestles, islet dressing (render/mainland/spokes) ---
+  for (const k of spokesKitFactories(world)) add(k);
+
+  // --- Hollowpine: suspension bridge, Narrows viaduct, lakes, falls, village, logging, signage (render/mainland/hollowpine) ---
+  for (const k of hollowpineKitFactories(world)) add(k);
+
+  // Railings, parapets, fences and pavements stop where a road passes through them.
+  for (const k of kits)
+    if (TRIMMED.test(k.id)) {
+      const build = k.build;
+      k.build = (ctx) => trimmed(world, build(ctx));
+    }
   return kits;
 }
 

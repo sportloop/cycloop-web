@@ -12,7 +12,7 @@
  * Pure data, no three.js.
  */
 
-export type RegionId = "cycloop" | "mainland";
+export type RegionId = "cycloop" | "mainland" | "spokes" | "hollowpine";
 
 export type Bounds = { minX: number; maxX: number; minZ: number; maxZ: number };
 
@@ -55,6 +55,25 @@ export const REGIONS: Region[] = [
     bounds: { minX: -1600, maxX: 1600, minZ: -1600, maxZ: 1600 },
     centre: { x: 0, z: 0 },
     streamed: false,
+  },
+  {
+    // The Spokes: granite islets off the mainland's south-east coast (world/terrain/spokes.ts).
+    // Inside the mainland's bounds (same streamed terrain), listed first so `regionAt` names them.
+    id: "spokes",
+    name: "The Spokes",
+    bounds: { minX: 6880, maxX: 9900, minZ: -4990, maxZ: -2350 },
+    centre: { x: 8560, z: -3420 },
+    streamed: true,
+  },
+  {
+    // Hollowpine: the forest island off the mainland's north-west coast
+    // (world/terrain/hollowpine.ts). Listed before the mainland: its square
+    // overlaps the mainland's, and `regionAt` takes the first match.
+    id: "hollowpine",
+    name: "Hollowpine",
+    bounds: { minX: -6800, maxX: -1500, minZ: -16900, maxZ: -11500 },
+    centre: { x: -4000, z: -14150 },
+    streamed: true,
   },
   {
     id: "mainland",

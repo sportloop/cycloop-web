@@ -53,7 +53,11 @@ export class SignAtlas {
   private canvas: HTMLCanvasElement;
   private family: string;
 
-  constructor(strings: Iterable<string>, icons: Iterable<IconId>, panels: PanelSpec[] = []) {
+  /**
+   * `deferDraw`: leave the canvas blank — the caller draws it a slice at a
+   * time with `drawSteps()` (big atlases take tens of ms to rasterise).
+   */
+  constructor(strings: Iterable<string>, icons: Iterable<IconId>, panels: PanelSpec[] = [], opts: { deferDraw?: boolean } = {}) {
     this.family = signFontFamily();
     const measure = document.createElement("canvas").getContext("2d")!;
     measure.font = textFont(FONT_PX, this.family);
@@ -95,19 +99,51 @@ export class SignAtlas {
     this.texture.colorSpace = THREE.SRGBColorSpace;
     this.texture.anisotropy = 8;
     this.texture.minFilter = THREE.LinearMipmapLinearFilter;
-    this.redraw();
-    // Redraw once the web font is in (first paint may have used a fallback).
+    if (!opts.deferDraw) this.redraw();
+    // Redraw once the web font is in (first paint may have used a fallback) —
+    // only if it wasn't in already, a few cells per frame.
+    const fontsIn = document.fonts?.status === "loaded";
+    const family = this.family;
     document.fonts?.ready.then(() => {
       const fam = signFontFamily();
+      if (fontsIn && fam === family) return;
       this.family = fam;
-      this.redraw();
+      const steps = this.drawSteps();
+      const tick = () => {
+        if (this.disposed) return;
+        const until = performance.now() + 2;
+        for (;;) {
+          if (steps.next().done) return;
+          if (performance.now() > until) break;
+        }
+        requestAnimationFrame(tick);
+      };
+      tick();
     });
   }
 
+  private disposed = false;
+
   private redraw() {
+    for (const _ of this.drawSteps());
+  }
+
+  /**
+   * (Re)draw every cell, yielding every ~1.5 ms. Cells are cleared one by one
+   * and the texture is only flagged for upload at the end, so a redraw in
+   * progress never shows half-drawn.
+   */
+  *drawSteps(): Generator<void, void, void> {
     const g = this.canvas.getContext("2d")!;
-    g.clearRect(0, 0, this.canvas.width, this.canvas.height);
-    for (const c of this.cells) c.draw(g, c.x, c.y, c.w, c.h);
+    let t = performance.now();
+    for (const c of this.cells) {
+      g.clearRect(c.x - PAD, c.y - PAD, c.w + PAD * 2, c.h + PAD * 2);
+      c.draw(g, c.x, c.y, c.w, c.h);
+      if (performance.now() - t > 1.5) {
+        yield;
+        t = performance.now();
+      }
+    }
     this.texture.needsUpdate = true;
   }
 
@@ -138,6 +174,7 @@ export class SignAtlas {
   static readonly CAP = (FONT_PX * 0.7) / ROW;
 
   dispose() {
+    this.disposed = true;
     this.texture.dispose();
   }
 }

@@ -140,7 +140,7 @@ export function createPainter(world: World) {
     out.lerp(P.grassHigh, smoothstep(-0.25, -0.45, patch) * 0.35);
     mainlandCover(x, z, h, slope, Z, cover);
     const woods = cover.woods;
-    out.lerp(Z.volcR < 5200 && h > 120 ? P.pineFloor : P.forestFloor, woods * 0.65);
+    out.lerp((Z.volcR < 5200 && h > 120) || Z.forest > 0.5 ? P.pineFloor : P.forestFloor, woods * 0.65);
     out.lerp(P.grassDry, smoothstep(0.55, 1, n) * 0.35);
 
     // Regions.

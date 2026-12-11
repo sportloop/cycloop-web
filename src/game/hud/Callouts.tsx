@@ -11,6 +11,7 @@ const TONES: Record<Callout["tone"], { accent: string; glyph: string }> = {
   group: { accent: "#a3e635", glyph: "≋" },
   gold: { accent: "#facc15", glyph: "★" },
   info: { accent: "#e2e8f0", glyph: "•" },
+  trophy: { accent: "#f59e0b", glyph: "♛" },
 };
 
 const KEYFRAMES = `

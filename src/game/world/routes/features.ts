@@ -58,8 +58,8 @@ function saltings(roads: RoadNetwork): RouteLeg[] {
     ...along(roads, FR.pier, "start", "end"),
     ...along(roads, MR.west, FJ.pierSouth, MJ.B),
     ...along(roads, MR.coast, "start", FJ.boardwalkWest),
+    // The saltings lane comes out at the towpath's foot (Grand Tour: world/roads/grandTour.ts).
     ...along(roads, FR.boardwalk, "start", "end"),
-    ...along(roads, MR.coast, FJ.boardwalkEast, MJ.towpathSouth),
     ...along(roads, MR.towpath, "end", "start"),
     ...along(roads, MR.farmRoad, MJ.towpathNorth, "end"),
     ...along(roads, MR.dune, MJ.farmWest, "start"),

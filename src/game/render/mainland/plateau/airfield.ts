@@ -1,9 +1,11 @@
 import * as THREE from "three";
 import { createRng } from "../../../core/math";
-import { at, mergeParts, paint, paintBy, textGeometry, type Geo } from "../../props/countryside-geo";
+import { at, mergeParts, paint, paintBy, prep, textGeometry, type Geo } from "../../props/countryside-geo";
 import { PROP_ENV, bakedMaterial, pbox, pcyl, rbox, withSway } from "../../props/kit";
 import { setOutline, toonGradient } from "../../toon";
 import type { KitBuild, SiteContext } from "../types";
+import { mergeSteps } from "../castle/common";
+import { runSteps, type KitSteps } from "../steps";
 import { Sink, finishBuild, nightPool, nightQuad, tickPlateau, trs, type Vec2 } from "./common";
 import { gliderGeometry, lightAircraftGeometry, propellerGeometry } from "./vehicles";
 
@@ -179,6 +181,36 @@ const CYCLE = 270;
 // ---------------------------------------------------------------- build
 
 export function buildAirfield(ctx: SiteContext, spec: AirfieldSpec): AirfieldBuild {
+  return runSteps(airfieldSteps(ctx, spec));
+}
+
+/** `mergeParts`, sliced: parts prepared a few at a time, then copied in bounded steps — same result. */
+function* mergePartsSteps(parts: Geo[]): KitSteps<Geo> {
+  const clean: Geo[] = [];
+  let work = 0;
+  for (const p of parts) {
+    const g = prep(p);
+    for (const name of Object.keys(g.attributes)) {
+      if (name !== "position" && name !== "normal" && name !== "color") g.deleteAttribute(name);
+    }
+    g.morphAttributes = {};
+    clean.push(g);
+    work += g.attributes.position.count;
+    if (work > 12_000) {
+      work = 0;
+      yield;
+    }
+  }
+  const merged = yield* mergeSteps(clean);
+  if (!merged) throw new Error("mergeParts: incompatible geometries");
+  yield;
+  merged.computeBoundingBox();
+  merged.computeBoundingSphere();
+  return merged;
+}
+
+/** `buildAirfield`, sliced (mainland/steps.ts): bounded pieces of work between yields — same result. */
+export function* airfieldSteps(ctx: SiteContext, spec: AirfieldSpec): KitSteps<AirfieldBuild> {
   const { heightAt } = ctx;
   const rng = createRng(ctx.seed);
   const { start, end } = spec.strip;
@@ -247,7 +279,11 @@ export function buildAirfield(ctx: SiteContext, spec: AirfieldSpec): AirfieldBui
     decals.push(paint(g, hex));
   };
   const stripe = 15;
-  for (let u = -30, k = 0; u < Ls + 30; u += stripe, k++) quad(u, Math.min(Ls + 30, u + stripe), -SW / 2, SW / 2, k % 2 ? "#9ad960" : "#8dcf57", 0.1, 7.5);
+  for (let u = -30, k = 0; u < Ls + 30; u += stripe, k++) {
+    quad(u, Math.min(Ls + 30, u + stripe), -SW / 2, SW / 2, k % 2 ? "#9ad960" : "#8dcf57", 0.1, 7.5);
+    if (k % 4 === 3) yield;
+  }
+  yield;
   // Thresholds (piano keys), designators, aiming marks, centre dashes.
   const bearing = (Math.atan2(ux, -uz) * 180) / Math.PI;
   const des = (b: number) => {
@@ -265,9 +301,12 @@ export function buildAirfield(ctx: SiteContext, spec: AirfieldSpec): AirfieldBui
     }
     quad(u0 + dir * 40, u0 + dir * 62, -5, -2.4, "#ffffff", 0.16, 11);
     quad(u0 + dir * 40, u0 + dir * 62, 2.4, 5, "#ffffff", 0.16, 11);
+    yield;
   }
   for (let u = 110; u < Ls - 110; u += 50) quad(u, u + 22, -0.5, 0.5, "#ffffff", 0.16, 11);
-  root.add(Object.assign(new THREE.Mesh(mergeParts(decals), decal), { name: "airfield-decals", receiveShadow: true }));
+  yield;
+  root.add(Object.assign(new THREE.Mesh(yield* mergePartsSteps(decals), decal), { name: "airfield-decals", receiveShadow: true }));
+  yield;
   // Designator digits, flat, readable from the approach.
   for (const [u0, dir, num] of [
     [30, 1, designators[0]],
@@ -286,7 +325,9 @@ export function buildAirfield(ctx: SiteContext, spec: AirfieldSpec): AirfieldBui
       const g = mergeParts([pbox(1.2, 0.35, 0.25, (u / 60) % 2 ? "#f08a2b" : "#ffffff", 0, 0, 0), pbox(1.0, 0.08, 0.6, "#ffffff", 0, 0, 0)]);
       sink.vc(g, M(u, s * (SW / 2 + 1.2), 0, -0.05));
     }
+    if ((u / 60) % 8 === 7) yield;
   }
+  yield;
   footprints.push({ x: (start.x + end.x) / 2, z: (start.z + end.z) / 2, r: Ls / 2 + 30 });
 
   // --- Buildings on the road side, about a third of the way along.
@@ -303,6 +344,7 @@ export function buildAirfield(ctx: SiteContext, spec: AirfieldSpec): AirfieldBui
   // A plane half inside, nose out.
   sink.vc(lightAircraftGeometry("#f6f4ee", "#26406e"), trs(0, 0, 6).premultiply(hM));
   footprints.push({ x: hp.x, z: hp.z, r: 17 });
+  yield;
   const cp = W(uB + 30, vB + side * 4);
   const cy = heightAt(cp.x, cp.z);
   const club = clubhouse();
@@ -311,6 +353,7 @@ export function buildAirfield(ctx: SiteContext, spec: AirfieldSpec): AirfieldBui
   for (const w of club.windows) sink.night(nightQuad(w.x, w.y, w.z, w.ry, w.w, w.h, "#ffb45a", 0.3 + rng() * 0.2).applyMatrix4(cM));
   sink.glow(paint(at(new THREE.SphereGeometry(0.18, 6, 4), 6 - 1, 8.25, 1), "#ff3b30"), cM); // antenna beacon
   footprints.push({ x: cp.x, z: cp.z, r: 10 });
+  yield;
   // Flagpole with a club flag (cloth).
   const fpM = M(uB + 22, vB - side * 6, 0, 0);
   sink.vc(pcyl(0.05, 0.07, 8, "#f6f2ea", 0, 0, 0, 6), fpM);
@@ -323,6 +366,7 @@ export function buildAirfield(ctx: SiteContext, spec: AirfieldSpec): AirfieldBui
     [-26, "#f6c945", "#26406e", -0.15],
   ] as [number, string, string, number][]) {
     sink.vc(lightAircraftGeometry(col, stripeCol), M(uB + du, vB - side * 18, toStrip - heading + Math.PI + yaw));
+    yield;
   }
   // Gliders parked on the grass near the launch end; one tilted on its wing tip.
   const gliders: [number, number, string, number, number][] = [
@@ -333,6 +377,7 @@ export function buildAirfield(ctx: SiteContext, spec: AirfieldSpec): AirfieldBui
     const p = W(u, v);
     const m = trs(p.x, heightAt(p.x, p.z) - 0.05, p.z, heading + yaw, 0, roll);
     sink.vc(gliderGeometry(trim), m);
+    yield;
   }
   // Glider trailer.
   sink.vc(mergeParts([rbox(1.9, 1.6, 9, "#f6f4ee", 0, 0.5, 0, 0.3), pbox(0.08, 0.08, 1.8, "#3c3f4a", 0, 0.5, 5.3), ...[-2, 2].map((z) => pcyl(0.35, 0.35, 0.25, "#24252c", 1.0, 0.0, z, 8))]), M(75, side * (SW / 2 + 22), 0.3));
@@ -350,7 +395,9 @@ export function buildAirfield(ctx: SiteContext, spec: AirfieldSpec): AirfieldBui
 
   // --- Boundary fence along the road side (white post & rail), gap at the club drive.
   const gateU = uB + 30;
-  for (let u = -40; u < Ls + 40; u += 3) {
+  yield;
+  for (let u = -40, n = 0; u < Ls + 40; u += 3, n++) {
+    if (n % 20 === 19) yield;
     if (Math.abs(u - gateU) < 4) continue;
     const a = W(u, side * fenceOff);
     const b = W(u + 3, side * fenceOff);
@@ -382,6 +429,7 @@ export function buildAirfield(ctx: SiteContext, spec: AirfieldSpec): AirfieldBui
   prop.position.set(0, 1.25, 3.42);
   tow.add(prop);
   root.add(glider, tow);
+  yield;
   const s1 = side; // circuits fly on the side away from the road? keep them over the fields (−side)
   const c = -s1;
   const gKeys: Key[] = [
@@ -419,6 +467,7 @@ export function buildAirfield(ctx: SiteContext, spec: AirfieldSpec): AirfieldBui
       if (dense.length) sAcc += p.distanceTo(prev);
       prev.copy(p);
       dense.push({ t, p, s: sAcc });
+      if (dense.length % 200 === 0) yield;
     }
   }
   const towAhead = (t: number, out: THREE.Vector3) => {
@@ -524,8 +573,10 @@ export function buildAirfield(ctx: SiteContext, spec: AirfieldSpec): AirfieldBui
     if (running) prop.rotation.z += dt * 60;
   };
   update(0, new THREE.Vector3(1e6, 0, 1e6));
+  yield;
 
-  sink.build(root);
+  yield* sink.buildSteps(root);
+  yield;
   const build = finishBuild(root, update);
   return { ...build, gate, footprints, designators };
 }

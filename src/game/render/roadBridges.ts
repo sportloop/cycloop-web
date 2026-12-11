@@ -113,13 +113,16 @@ function buildSpan(world: World, e: RoadEdge, s0: number, s1: number) {
   const i0 = Math.max(0, Math.floor(s0 / L.step) - 1);
   const i1 = Math.min(L.count - 1, Math.ceil(s1 / L.step) + 1);
   const at = (i: number) => ({ x: L.xs[i], z: L.zs[i], y: L.ys[i], tx: L.txs[i], tz: L.tzs[i] });
+  /** On a road this span's own road joins (no railing across the mouth of the junction). */
+  const onOtherRoad = (x: number, z: number) => world.traffic.roadsNear(x, z, 0.4).some((r) => r.id !== e.id) || world.route.nearest(x, z, 4.6) !== null;
   // Deck slab (just under the road surface) and the rails, segment by segment.
   const railH = look.parapet ? 0.85 : 1.05;
   for (let i = i0; i < i1; i += 1) {
     const a = at(i);
     const b = at(i + 1);
-    m.beam(a.x, a.z, b.x, b.z, a.y - 0.95, a.y - 0.04, b.y - 0.95, b.y - 0.04, half, look.deck);
+    if (!onOtherRoad(a.x, a.z) && !onOtherRoad(b.x, b.z)) m.beam(a.x, a.z, b.x, b.z, a.y - 0.95, a.y - 0.04, b.y - 0.95, b.y - 0.04, half, look.deck);
     for (const side of [-1, 1]) {
+      if (onOtherRoad(a.x - a.tz * side * half, a.z + a.tx * side * half) || onOtherRoad(b.x - b.tz * side * half, b.z + b.tx * side * half)) continue;
       const ox = -a.tz * side * (half - 0.15);
       const oz = a.tx * side * (half - 0.15);
       const pxB = -b.tz * side * (half - 0.15);
@@ -139,6 +142,7 @@ function buildSpan(world: World, e: RoadEdge, s0: number, s1: number) {
       for (const side of [-1, 1]) {
         const x = a.x - a.tz * side * (half - 0.15);
         const z = a.z + a.tx * side * (half - 0.15);
+        if (onOtherRoad(x, z)) continue;
         m.post(x, z, a.y - 0.3, a.y + railH + 0.06, 0.09, look.post);
       }
     }

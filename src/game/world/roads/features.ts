@@ -1,7 +1,7 @@
-import { riverPoint } from "../mainland";
+import { riverAt, riverPoint } from "../mainland";
 import { STRAND, type XZ } from "../mainlandLayout";
 import type { RouteRoadSpec } from "../routeRoads";
-import { CLIFFS, GORGE, getLake, sdLine } from "../terrain/features";
+import { CLIFFS, GORGE, getLake, gorgeRidge, sdLine } from "../terrain/features";
 
 /**
  * Roads for the second batch of mainland features (planning: docs/cycloopia-stack.md):
@@ -69,9 +69,11 @@ export const FEATURE_JUNCTIONS = {
   romanWest: [700, -4100] as XZ,
   romanEast: [5250, -4700] as XZ,
   boardwalkWest: [-1660, -2330] as XZ,
-  boardwalkEast: [-690, -2200] as XZ,
-  pierNorth: [STRAND.x, PIER.north - 40] as XZ,
-  pierSouth: [STRAND.x, PIER.south + 40] as XZ,
+  /** Saltings Lane's east end: on along the lagoon's edge to the towpath's foot (crossroads; `MAINLAND_JUNCTIONS.towpathSouth`). */
+  boardwalkEast: [-291, -2176] as XZ,
+  /** The pier's two legs leave the strand 30 m apart: one (staggered) junction for the Grand Tour (world/grandTour.ts `MERGE_M`). */
+  pierNorth: [STRAND.x, STRAND_MID - 15] as XZ,
+  pierSouth: [STRAND.x, STRAND_MID + 15] as XZ,
   /** Strand: the TT start house (north end) and the timing gantries. */
   ttStart: [STRAND.x, STRAND.z0 + 160] as XZ,
 };
@@ -102,6 +104,20 @@ export function gorgeValleyVia(): XZ[] {
   for (let t = GORGE.t0 - 170; t <= GORGE.t1 + 80; t += 150) out.push(bank(t, GORGE.roadLat));
   out.push([300, -5300]);
   return out;
+}
+
+/**
+ * Is (x, z) on the gorge ledge (the valley road's stretch between the river
+ * and the east wall where the walls stand full height)? The valley road
+ * grades only its bed there (`RouteRoadSpec.ledgeAt`), so the east wall rises
+ * straight off the road's edge instead of being cut back into a grassy slope.
+ */
+export function gorgeLedgeAt(x: number, z: number): boolean {
+  if (gorgeRidge(x, z) < 0.5) return false;
+  const r = riverAt(x, z, 80);
+  if (!r || r.t < GORGE.t0 - 120 || r.t > GORGE.t1 + 60) return false;
+  const lat = (x - r.x) * r.tz - (z - r.z) * r.tx;
+  return lat > 0 && lat < GORGE.eastWall;
 }
 
 /**
@@ -177,7 +193,7 @@ export function featureRoadSpecs(naturalHeight: (x: number, z: number) => number
     head.push([hx + Math.cos(a) * PIER.radius, hz + Math.sin(a) * PIER.radius]);
   }
   const pierVia: XZ[] = [
-    [STRAND.x - 34, PIER.north - 6],
+    [STRAND.x - 30, PIER.north + 1],
     [PIER.deckX, PIER.north],
     [hx + 120, PIER.north],
     [hx + 50, PIER.north],
@@ -185,7 +201,7 @@ export function featureRoadSpecs(naturalHeight: (x: number, z: number) => number
     [hx + 50, PIER.south],
     [hx + 120, PIER.south],
     [PIER.deckX, PIER.south],
-    [STRAND.x - 34, PIER.south + 6],
+    [STRAND.x - 30, PIER.south - 1],
   ];
   const pierDeckFrom = 1;
   const pierDeckTo = pierVia.length - 2;
@@ -236,7 +252,11 @@ export function featureRoadSpecs(naturalHeight: (x: number, z: number) => number
         [-960, -1960],
         [-820, -2030],
         [-745, -2110],
-        [-715, -2160],
+        [-700, -2135],
+        [-600, -2120],
+        [-480, -2112],
+        [-370, -2120],
+        [-318, -2140],
       ],
       sections: [
         { id: R.boardwalkWest, name: "Saltings Lane", style: "lane", to: 1 },

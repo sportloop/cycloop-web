@@ -5,7 +5,8 @@ import { paint } from "../../props/countryside-geo";
 import { bakedMaterial, clothMaterial, pball, pbox, pcyl, prod, withSway } from "../../props/kit";
 import { riverWaterMaterial } from "../river/materials";
 import type { KitBuild, SiteContext } from "../types";
-import { Builder, cottage, Facets, hashN, kitOf, type Frame, type P3 } from "./common";
+import { Builder, cottage, Facets, hashN, kitOf, Pacer, type Frame, type P3 } from "./common";
+import { runSteps, type KitSteps } from "../steps";
 
 /**
  * Ashcrown Dam + reservoir (terrain: world/terrain/features.ts `getLake`,
@@ -30,6 +31,12 @@ export type DamSpec = {
 const STONE = ["#d8d0bf", "#cfc6b3", "#e0d8c7", "#c8bea9"];
 
 export function buildDam(ctx: SiteContext, spec: DamSpec): KitBuild {
+  return runSteps(damSteps(ctx, spec));
+}
+
+/** `buildDam`, sliced (KitSteps): yields every ~2 ms of work. */
+export function* damSteps(ctx: SiteContext, spec: DamSpec): KitSteps<KitBuild> {
+  const pace = new Pacer();
   const L = getLake();
   const root = new THREE.Group();
   root.name = "feature-dam";
@@ -52,6 +59,7 @@ export function buildDam(ctx: SiteContext, spec: DamSpec): KitBuild {
     return Math.max(d, ctx.heightAt(p.x, p.z) + 0.08);
   };
   for (let u = -L.half - 10; u < L.half + 10; u += du) {
+    yield* pace.tick();
     // Downstream face (dressed courses), then the upstream face above the water (riprap).
     for (const down of [true, false]) {
       const v0 = down ? DAM.crestHalf : -DAM.crestHalf;
@@ -76,13 +84,17 @@ export function buildDam(ctx: SiteContext, spec: DamSpec): KitBuild {
       }
     }
   }
-  if (!faces.empty) b.stone(faces.geometry(), 1);
-  if (!rip.empty) b.vc(rip.geometry());
+  yield* pace.tick();
+  if (!faces.empty) b.stone(yield* faces.geometrySteps(), 1);
+  yield* pace.tick();
+  if (!rip.empty) b.vc(yield* rip.geometrySteps());
+  yield* pace.tick();
 
   // --- Crest parapets + lamps ----------------------------------------------------------
   const off = Math.min(DAM.crestHalf - 0.4, spec.half + 1.1);
   let k = 0;
   for (let i = 1; i < spec.crest.length; i += 1) {
+    yield* pace.tick();
     const a = spec.crest[i - 1];
     const c = spec.crest[i];
     const len = Math.hypot(c.x - a.x, c.z - a.z);
@@ -107,6 +119,7 @@ export function buildDam(ctx: SiteContext, spec: DamSpec): KitBuild {
     }
   }
 
+  yield* pace.tick();
   // --- Valve tower + footbridge ---------------------------------------------------------------
   const towerV = -DAM.crestHalf - 26;
   const tw = world(L.half * -0.18, towerV);
@@ -146,6 +159,7 @@ export function buildDam(ctx: SiteContext, spec: DamSpec): KitBuild {
     b.stone(pbox(1.4, fy - 0.35 - gb + 1, 1.4, "#d4ccba", x, gb - 1, z), 1);
   }
 
+  yield* pace.tick();
   // --- Bellmouth spillway ------------------------------------------------------------------------
   const bm = world(L.half * 0.55, -DAM.crestHalf - 34);
   const bmBed = ctx.heightAt(bm.x, bm.z);
@@ -171,6 +185,7 @@ export function buildDam(ctx: SiteContext, spec: DamSpec): KitBuild {
   sheet.translate(bm.x, lip - 0.75, bm.z);
   b.glow(paint(sheet, "#e9f6fb"));
 
+  yield* pace.tick();
   // --- Outlet at the toe + plume into the river ------------------------------------------------
   let toeV = DAM.crestHalf;
   while (toeV < 80 && onDam(0, toeV + 2) !== null) toeV += 2;
@@ -181,6 +196,7 @@ export function buildDam(ctx: SiteContext, spec: DamSpec): KitBuild {
   b.vc(place(pbox(13, 0.5, 4.6, "#efe8da", 0, 0, 0), outlet.x, oy + 6, outlet.z, yawAcross + Math.PI / 2));
   const plume = plumeMesh(L.t, toeV, outlet, oy);
 
+  yield* pace.tick();
   // --- Keeper's house on the west abutment, uphill of the approach road ---------------------
   {
     const f = spec.keeper;
@@ -189,7 +205,9 @@ export function buildDam(ctx: SiteContext, spec: DamSpec): KitBuild {
     const hx = f.x + f.rx * o * up;
     const hz = f.z + f.rz * o * up;
     const face = Math.atan2(-f.rx * up, -f.rz * up);
+    yield;
     cottage(b, ctx.heightAt, hx, hz, face, { w: 7.5, d: 6.5, seed: 4417, wall: "#efe3c8", roof: ["#6f7f8c", "#5c6b77"], shutter: "#2f6d4f", floors: 2 });
+    yield;
     // Flagpole + the reservoir board at the gate.
     const fx = f.x + f.rx * (spec.half + 2.2) * up + f.tx * 6;
     const fz = f.z + f.rz * (spec.half + 2.2) * up + f.tz * 6;
@@ -207,9 +225,12 @@ export function buildDam(ctx: SiteContext, spec: DamSpec): KitBuild {
   }
 
   // --- Lake water -------------------------------------------------------------------------------
-  const water = lakeWater(ctx);
+  yield* pace.tick();
+  const water = yield* lakeWater(ctx, pace);
 
-  b.build(root);
+  yield;
+  yield* b.buildSteps(root);
+  yield;
   if (water) root.add(water);
   root.add(plume.mesh);
   const boats = sailboats(L);
@@ -228,7 +249,7 @@ function place(g: THREE.BufferGeometry, x: number, y: number, z: number, yaw: nu
 // Lake water
 // ---------------------------------------------------------------------------
 
-function lakeWater(ctx: SiteContext): THREE.Mesh | null {
+function* lakeWater(ctx: SiteContext, pace: Pacer): KitSteps<THREE.Mesh | null> {
   const L = getLake();
   const step = 12;
   const { minX, maxX, minZ, maxZ } = L.box;
@@ -236,7 +257,8 @@ function lakeWater(ctx: SiteContext): THREE.Mesh | null {
   const nz = Math.ceil((maxZ - minZ) / step) + 1;
   const depth = new Float32Array(nx * nz);
   const inR = new Uint8Array(nx * nz);
-  for (let j = 0; j < nz; j += 1)
+  for (let j = 0; j < nz; j += 1) {
+    yield* pace.tick();
     for (let i = 0; i < nx; i += 1) {
       const x = minX + i * step;
       const z = minZ + j * step;
@@ -244,6 +266,7 @@ function lakeWater(ctx: SiteContext): THREE.Mesh | null {
       inR[k] = inLakeRegion(x, z) ? 1 : 0;
       depth[k] = inR[k] ? L.level - ctx.heightAt(x, z) : -5;
     }
+  }
   const pos: number[] = [];
   const aw: number[] = [];
   const idx: number[] = [];
@@ -258,7 +281,8 @@ function lakeWater(ctx: SiteContext): THREE.Mesh | null {
     aw.push(x, z, Math.max(-3, depth[k]), 0);
     return map[k];
   };
-  for (let j = 0; j + 1 < nz; j += 1)
+  for (let j = 0; j + 1 < nz; j += 1) {
+    yield* pace.tick();
     for (let i = 0; i + 1 < nx; i += 1) {
       const ks = [j * nx + i, j * nx + i + 1, (j + 1) * nx + i, (j + 1) * nx + i + 1];
       if (!ks.some((k) => inR[k] && depth[k] > 0)) continue;
@@ -269,6 +293,7 @@ function lakeWater(ctx: SiteContext): THREE.Mesh | null {
       const d = vert(i + 1, j + 1);
       idx.push(a, c, b, b, c, d);
     }
+  }
   if (!idx.length) return null;
   const g = new THREE.BufferGeometry();
   g.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));

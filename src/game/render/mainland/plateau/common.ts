@@ -1,10 +1,11 @@
 import * as THREE from "three";
-import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import { ATMO_UNIFORMS } from "../../atmosphere/uniforms";
 import { additiveMaterial } from "../../night/glow";
 import { bakedGlowMaterial, bakedMaterial, clothMaterial } from "../../props/kit";
 import type { PropDefinition } from "../../props/types";
 import type { KitBuild, PathXZ } from "../types";
+import { mergeSteps } from "../castle/common";
+import { runSteps, type KitSteps } from "../steps";
 
 /**
  * Shared plumbing for the plateau kit: path sampling, a per-material merge
@@ -162,6 +163,59 @@ export function trs(x: number, y: number, z: number, ry = 0, rx = 0, rz = 0, s =
  * the glow materials are the shared ones from `props/kit.ts`, so a site's
  * whole static body is usually 2–4 draw calls.
  */
+/**
+ * `geometry.computeBoundingSphere()` for a plain (non-morphed) geometry, a
+ * bounded number of vertices per step — same arithmetic as three's.
+ */
+export function* boundingSphereSteps(geo: THREE.BufferGeometry, per = 120_000): KitSteps<void> {
+  const p = geo.attributes.position as THREE.BufferAttribute | undefined;
+  if (!p || p.count < per || Object.keys(geo.morphAttributes).length) {
+    geo.computeBoundingSphere();
+    return;
+  }
+  let x0 = Infinity, y0 = Infinity, z0 = Infinity, x1 = -Infinity, y1 = -Infinity, z1 = -Infinity;
+  for (let i = 0; i < p.count; i += per) {
+    const e = Math.min(p.count, i + per);
+    for (let k = i; k < e; k += 1) {
+      // Box3.expandByPoint.
+      const x = p.getX(k), y = p.getY(k), z = p.getZ(k);
+      x0 = Math.min(x0, x);
+      y0 = Math.min(y0, y);
+      z0 = Math.min(z0, z);
+      x1 = Math.max(x1, x);
+      y1 = Math.max(y1, y);
+      z1 = Math.max(z1, z);
+    }
+    yield;
+  }
+  const c = new THREE.Vector3(x0, y0, z0).add(new THREE.Vector3(x1, y1, z1)).multiplyScalar(0.5);
+  let r2 = 0;
+  const v = new THREE.Vector3();
+  for (let i = 0; i < p.count; i += per) {
+    const e = Math.min(p.count, i + per);
+    for (let k = i; k < e; k += 1) r2 = Math.max(r2, c.distanceToSquared(v.fromBufferAttribute(p, k)));
+    yield;
+  }
+  const r = Math.sqrt(r2);
+  // NaN positions: let three compute (and report) it.
+  if (Number.isNaN(r)) geo.computeBoundingSphere();
+  else geo.boundingSphere = new THREE.Sphere(c, r);
+}
+
+/**
+ * Time-sliced build helper: `yield* pace.tick()` inside a kit's loops yields
+ * once ~`ms` of work has gone by since the last resume (KitSteps builds).
+ */
+export class Pacer {
+  private t = performance.now();
+  constructor(private ms = 1) {}
+  *tick(): KitSteps<void> {
+    if (performance.now() - this.t < this.ms) return;
+    yield;
+    this.t = performance.now();
+  }
+}
+
 export class Sink {
   private parts = new Map<THREE.Material, THREE.BufferGeometry[]>();
   private order: THREE.Material[] = [];
@@ -227,6 +281,11 @@ export class Sink {
 
   /** Emit one mesh per material into `parent`. */
   build(parent: THREE.Object3D, shadow = true): THREE.Mesh[] {
+    return runSteps(this.buildSteps(parent, shadow));
+  }
+
+  /** `build`, sliced: merges are copied a bounded chunk per step (same meshes). */
+  *buildSteps(parent: THREE.Object3D, shadow = true): KitSteps<THREE.Mesh[]> {
     const out: THREE.Mesh[] = [];
     for (const mat of this.order) {
       const geos = this.parts.get(mat)!;
@@ -240,9 +299,9 @@ export class Sink {
         g.clearGroups();
         return g;
       });
-      const merged = mergeGeometries(clean, false);
+      const merged = yield* mergeSteps(clean);
       if (!merged) continue;
-      merged.computeBoundingSphere();
+      yield* boundingSphereSteps(merged);
       const mesh = new THREE.Mesh(merged, mat);
       const lit = (mat as THREE.MeshToonMaterial).isMeshToonMaterial;
       mesh.castShadow = shadow && lit;

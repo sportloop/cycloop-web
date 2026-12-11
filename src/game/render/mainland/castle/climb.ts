@@ -32,6 +32,8 @@ export type CastleClimbSpec = {
   climb: PathXZ;
   /** Closed loop road at the summit; the castle courtyard is dressed around it, the keep inside it. */
   summitLoop: PathXZ;
+  /** Other roads leaving the courtyard (start on the loop, outwards): each gets a postern gatehouse in the curtain wall. */
+  exits?: PathXZ[];
   /** Carriageway width (m). Default 8. */
   roadWidth?: number;
   /** Shoulder each side kept clear (m). Default 1.4. */
@@ -63,6 +65,7 @@ export type CastleClimbBuild = KitBuild & {
 };
 
 const WALL_T = 2.4;
+const TAU = Math.PI * 2;
 
 // ---------------------------------------------------------------- pieces
 
@@ -224,6 +227,8 @@ export function* castleClimbSteps(ctx: SiteContext, spec: CastleClimbSpec): KitS
   const corr = new Corridors();
   corr.add(climb, half);
   corr.add(loop, half);
+  const exits = (spec.exits ?? []).map((p) => resolvePath(p, ctx));
+  for (const e of exits) corr.add(e, half);
   const occ = new Occupancy();
   const baker = new KitBaker(160);
   const windows: WindowQuad[] = [];
@@ -365,50 +370,66 @@ export function* castleClimbSteps(ctx: SiteContext, spec: CastleClimbSpec): KitS
   const castleGate = samplePath(climb, gateD);
   const gateAng = Math.atan2(castleGate.z - cz, castleGate.x - cx);
 
-  // Curtain wall + towers (gap for the castle gatehouse).
+  // Postern gates: where each extra road leaving the courtyard crosses the circle Rw (first crossing outwards).
+  const posterns = exits.map((path) => {
+    let d = 0;
+    while (d < path.length && Math.hypot(samplePath(path, d).x - cx, samplePath(path, d).z - cz) <= Rw) d += 1;
+    const g = samplePath(path, Math.min(d, path.length));
+    return { g, ry: yawFacing(g.tx, g.tz) }; // gate front faces down the road
+  });
+
+  // Curtain wall + towers (gaps for the castle gatehouse and any posterns).
   yield;
   {
-    const gh = gatehouseGeometry(open, 6, true);
-    const ry = yawFacing(-castleGate.tx, -castleGate.tz); // gate front faces down the climb
-    const gy = castleGate.y;
-    const { lo } = rectHeights(ctx, castleGate.x, castleGate.z, ry, gh.width, gh.depth);
-    const ghf = gatehouseGeometry(open, gy - lo + 2, true);
-    m4.makeRotationY(ry).setPosition(castleGate.x, gy, castleGate.z);
-    baker.geo(ghf.geo, m4, "solid");
-    placeWindows(ghf.windows, m4, ry, 0.8, windows);
-    gates.push({ x: castleGate.x, y: gy, z: castleGate.z, yaw: ry });
-    occ.add(castleGate.x, castleGate.z, 1);
-    flagPole(castleGate.x + Math.cos(ry) * (ghf.width / 2 - 1), gy + ghf.towerTop + 4.5, castleGate.z - Math.sin(ry) * (ghf.width / 2 - 1), 2.4, ["#c23a32", "#fbf6ec"]);
-    flagPole(castleGate.x - Math.cos(ry) * (ghf.width / 2 - 1), gy + ghf.towerTop + 4.5, castleGate.z + Math.sin(ry) * (ghf.width / 2 - 1), 2.4, ["#2f5a9a", "#fbf6ec"]);
+    const gw0 = gatehouseGeometry(open, 6, true);
+    // Gatehouses; each returns its two side points (where the curtain wall attaches) as angles round the centre.
+    const gaps: { lo: number; hi: number; pLo: { x: number; z: number }; pHi: { x: number; z: number } }[] = [];
+    const gatehouse = (g: { x: number; y: number; z: number }, ry: number) => {
+      const gy = g.y;
+      const { lo } = rectHeights(ctx, g.x, g.z, ry, gw0.width, gw0.depth);
+      const ghf = gatehouseGeometry(open, gy - lo + 2, true);
+      m4.makeRotationY(ry).setPosition(g.x, gy, g.z);
+      baker.geo(ghf.geo, m4, "solid");
+      placeWindows(ghf.windows, m4, ry, 0.8, windows);
+      gates.push({ x: g.x, y: gy, z: g.z, yaw: ry });
+      occ.add(g.x, g.z, 1);
+      flagPole(g.x + Math.cos(ry) * (ghf.width / 2 - 1), gy + ghf.towerTop + 4.5, g.z - Math.sin(ry) * (ghf.width / 2 - 1), 2.4, ["#c23a32", "#fbf6ec"]);
+      flagPole(g.x - Math.cos(ry) * (ghf.width / 2 - 1), gy + ghf.towerTop + 4.5, g.z + Math.sin(ry) * (ghf.width / 2 - 1), 2.4, ["#2f5a9a", "#fbf6ec"]);
+      const gx = Math.cos(ry);
+      const gz = -Math.sin(ry);
+      const gw = ghf.width / 2 - 0.5;
+      const sA = { x: g.x + gx * gw, z: g.z + gz * gw };
+      const sB = { x: g.x - gx * gw, z: g.z - gz * gw };
+      const aA = Math.atan2(sA.z - cz, sA.x - cx);
+      const aB = Math.atan2(sB.z - cz, sB.x - cx);
+      // The gap is the short way between the two sides.
+      const dAB = (((aB - aA) % TAU) + TAU) % TAU;
+      if (dAB < Math.PI) gaps.push({ lo: aA, hi: aA + dAB, pLo: sA, pHi: sB });
+      else gaps.push({ lo: aB, hi: aB + (TAU - dAB), pLo: sB, pHi: sA });
+    };
+    gatehouse(castleGate, yawFacing(-castleGate.tx, -castleGate.tz)); // gate front faces down the climb
+    for (const p of posterns) gatehouse(p.g, p.ry);
+    gaps.sort((a, b) => a.lo - b.lo);
 
-    // Gatehouse side points (where the curtain wall attaches).
-    const gx = Math.cos(ry);
-    const gz = -Math.sin(ry);
-    const gw = ghf.width / 2 - 0.5;
-    const sideA = { x: castleGate.x + gx * gw, z: castleGate.z + gz * gw };
-    const sideB = { x: castleGate.x - gx * gw, z: castleGate.z - gz * gw };
-    const angA = Math.atan2(sideA.z - cz, sideA.x - cx);
-    const angB = Math.atan2(sideB.z - cz, sideB.x - cx);
-    // Walk round the circle from one gate side to the other the long way.
-    const a0 = angA;
-    const diff = (((angB - a0) % (Math.PI * 2)) + Math.PI * 2) % (Math.PI * 2);
-    let span = diff;
-    let dir = 1;
-    if (diff < Math.PI) {
-      // short way goes through the gate; go the other way round
-      span = Math.PI * 2 - diff;
-      dir = -1;
+    // Wall runs: from each gap's far side round (increasing angle) to the next gap's near side.
+    const runs: { x: number; z: number }[][] = [];
+    for (let k = 0; k < gaps.length; k++) {
+      const a = gaps[k];
+      const b = gaps[(k + 1) % gaps.length];
+      const span = (((b.lo - a.hi) % TAU) + TAU) % TAU || TAU;
+      const N = Math.max(gaps.length > 1 ? 2 : 6, Math.round((span * Rw) / 26));
+      const pts: { x: number; z: number }[] = [a.pHi];
+      for (let i = 1; i < N; i++) {
+        yield;
+        const ang = a.hi + (span * i) / N;
+        const r = Rw * (1 + Math.sin(i * 2.3) * 0.04);
+        pts.push({ x: cx + Math.cos(ang) * r, z: cz + Math.sin(ang) * r });
+      }
+      pts.push(b.pLo);
+      runs.push(pts);
     }
-    const N = Math.max(6, Math.round((span * Rw) / 26));
-    const pts: { x: number; z: number }[] = [sideA];
-    for (let i = 1; i < N; i++) {
-      yield;
-      const a = a0 + dir * (span * i) / N;
-      const r = Rw * (1 + Math.sin(i * 2.3) * 0.04);
-      pts.push({ x: cx + Math.cos(a) * r, z: cz + Math.sin(a) * r });
-    }
-    pts.push(sideB);
     const H = 8.5;
+    for (const pts of runs)
     for (let i = 0; i + 1 < pts.length; i++) {
       yield;
       const p = pts[i];
@@ -450,9 +471,11 @@ export function* castleClimbSteps(ctx: SiteContext, spec: CastleClimbSpec): KitS
       { a: gateAng + Math.PI * 0.55, kind: "stable" },
       { a: gateAng - Math.PI * 0.55, kind: "smithy" },
     ];
+    const nearPostern = (a: number) => posterns.some((p) => Math.abs(Math.atan2(Math.sin(Math.atan2(p.g.z - cz, p.g.x - cx) - a), Math.cos(Math.atan2(p.g.z - cz, p.g.x - cx) - a))) < Math.PI * 0.3);
     for (const pl of places) {
       yield;
       if (bandW < 5) break;
+      if (nearPostern(pl.a)) continue;
       const depth = Math.min(bandW, pl.kind === "hall" ? 8 : 6);
       const len = pl.kind === "hall" ? 18 : 11;
       const r = Rw - WALL_T / 2 - depth / 2 - 0.2;

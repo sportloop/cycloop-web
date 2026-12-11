@@ -7,7 +7,8 @@ import { pball, pbox, pcyl } from "../../props/kit";
 import { LANDMARK_PROPS } from "../../props/landmarks";
 import { trs } from "../plateau/common";
 import type { KitBuild, SiteContext } from "../types";
-import { Builder, cottage, Facets, hashN, kitOf, placed, type P3 } from "./common";
+import { Builder, cottage, Facets, flatNormalsSteps, hashN, kitOf, Pacer, placed, type P3 } from "./common";
+import { runSteps, type KitSteps } from "../steps";
 
 /**
  * The white cliffs of the south coast (terrain: world/terrain/features.ts
@@ -28,6 +29,12 @@ const FOOT = "#b9b2a2";
 
 /** Chalk face columns over [x0, x1). Skips the cove and the low ends. */
 export function buildChalkFace(ctx: SiteContext, x0: number, x1: number): KitBuild {
+  return runSteps(chalkFaceSteps(ctx, x0, x1));
+}
+
+/** `buildChalkFace`, sliced (KitSteps). */
+export function* chalkFaceSteps(ctx: SiteContext, x0: number, x1: number): KitSteps<KitBuild> {
+  const pace = new Pacer();
   const root = new THREE.Group();
   root.name = "feature-chalk";
   const f = new Facets();
@@ -38,6 +45,7 @@ export function buildChalkFace(ctx: SiteContext, x0: number, x1: number): KitBui
   const dt = CLIFFS.beach + CLIFFS.face + 2.5;
   let prev: P3[] | null = null;
   for (let x = x0; x <= x1 + 0.01; x += step) {
+    yield* pace.tick();
     let cur: P3[] | null = null;
     if (cliffEnds(x) > 0.6 && coveFactor(x) < 0.35) {
       const zb = sdLine(x, db);
@@ -73,13 +81,14 @@ export function buildChalkFace(ctx: SiteContext, x0: number, x1: number): KitBui
   }
   const b = new Builder();
   if (!f.empty) {
-    const g = f.geometry();
+    const g = yield* f.geometrySteps();
     // Make sure the faces look seaward (sd decreasing = the shore line's z side).
-    b.vc(orientTo(g, seaSign(x0, x1)));
+    b.vc(yield* orientToSteps(g, seaSign(x0, x1)));
   }
   // Sea stacks off the stretch's headlands.
   const rng = createRng(Math.round(x0));
   for (let k = 0; k < 2; k += 1) {
+    yield* pace.tick();
     const x = x0 + (x1 - x0) * (0.3 + 0.4 * rng());
     if (cliffEnds(x) < 0.8 || coveFactor(x) > 0.05) continue;
     const z = sdLine(x, -28 - 30 * rng());
@@ -99,13 +108,35 @@ export function buildChalkFace(ctx: SiteContext, x0: number, x1: number): KitBui
     cap.translate(x, h + 0.6, z);
     b.vc(paint(cap, TURF));
   }
-  b.build(root);
+  yield;
+  yield* b.buildSteps(root);
   return kitOf(root);
 }
 
 function seaSign(x0: number, x1: number) {
   const x = (x0 + x1) / 2;
   return Math.sign(sdLine(x, 0) - sdLine(x, 50)) || 1;
+}
+
+/** `orientTo`, sliced: flips a chunk of triangles per step, then the flat normals likewise (same result). */
+function* orientToSteps(g: THREE.BufferGeometry, sz: number): KitSteps<THREE.BufferGeometry> {
+  const p = g.attributes.position as THREE.BufferAttribute;
+  const n = g.attributes.normal as THREE.BufferAttribute;
+  const c = g.attributes.color as THREE.BufferAttribute;
+  if (g.index || !(p.array instanceof Float32Array) || !(n.array instanceof Float32Array)) return orientTo(g, sz);
+  for (let i = 0; i < p.count; i += 3) {
+    if (i % 12_000 === 0 && i) yield;
+    if (n.getZ(i) * sz >= 0) continue;
+    for (const a of [p, c]) {
+      const t = [a.getX(i + 1), a.getY(i + 1), a.getZ(i + 1)];
+      a.setXYZ(i + 1, a.getX(i + 2), a.getY(i + 2), a.getZ(i + 2));
+      a.setXYZ(i + 2, t[0], t[1], t[2]);
+    }
+  }
+  yield;
+  yield* flatNormalsSteps(p.array, n.array);
+  n.needsUpdate = true;
+  return g;
 }
 
 /** Flip triangles whose normals don't face the sea side (z sign). */
@@ -143,6 +174,12 @@ function paintBands(g: THREE.BufferGeometry, h: number) {
 // ---------------------------------------------------------------------------
 
 export function buildHeadLight(ctx: SiteContext): KitBuild {
+  return runSteps(headLightSteps(ctx));
+}
+
+/** `buildHeadLight`, sliced (KitSteps). */
+export function* headLightSteps(ctx: SiteContext): KitSteps<KitBuild> {
+  const pace = new Pacer();
   const root = new THREE.Group();
   root.name = "feature-lighthouse";
   const spot = lighthouseSpot();
@@ -152,6 +189,7 @@ export function buildHeadLight(ctx: SiteContext): KitBuild {
   lh.position.set(spot.x, y - 0.2, spot.z);
   lh.scale.setScalar(1.7);
   root.add(lh);
+  yield;
   const b = new Builder();
   // Plinth.
   b.stone(pcyl(6.8, 7.4, 1.6, "#ddd6c6", spot.x, y - 1.3, spot.z, 12), 2);
@@ -169,6 +207,7 @@ export function buildHeadLight(ctx: SiteContext): KitBuild {
     roof: ["#4f6371", "#435562"],
     shutter: "#c2412e",
   });
+  yield;
   const wall: [number, number][] = [
     [spot.x - 30, spot.z - 2 * inland],
     [spot.x - 30, spot.z + 28 * inland],
@@ -180,6 +219,7 @@ export function buildHeadLight(ctx: SiteContext): KitBuild {
     const [bx, bz] = wall[i + 1];
     const n = Math.ceil(Math.hypot(bx - ax, bz - az) / 3);
     for (let k = 0; k < n; k += 1) {
+      yield* pace.tick();
       const t = (k + 0.5) / n;
       const x = ax + (bx - ax) * t;
       const z = az + (bz - az) * t;
@@ -197,7 +237,8 @@ export function buildHeadLight(ctx: SiteContext): KitBuild {
   const t = textGeometry("BEACHY POINT", 0.26, "#ffffff");
   t.rotateY(inland > 0 ? 0 : Math.PI);
   b.vc(placed(t, sx, sy + 1.57, sz + inland * 0.07));
-  b.build(root);
+  yield;
+  yield* b.buildSteps(root);
   return kitOf(root, (time) => def.animate?.(lh, time));
 }
 
@@ -206,6 +247,12 @@ export function buildHeadLight(ctx: SiteContext): KitBuild {
 // ---------------------------------------------------------------------------
 
 export function buildCove(ctx: SiteContext): KitBuild {
+  return runSteps(coveSteps(ctx));
+}
+
+/** `buildCove`, sliced (KitSteps): yields every ~2 ms of work. */
+export function* coveSteps(ctx: SiteContext): KitSteps<KitBuild> {
+  const pace = new Pacer();
   const root = new THREE.Group();
   root.name = "feature-cove";
   const b = new Builder();
@@ -221,6 +268,7 @@ export function buildCove(ctx: SiteContext): KitBuild {
   const wallF = new Facets();
   let prev: { f: P3; bk: P3; fb: P3 } | null = null;
   for (let x = qx0; x <= qx1; x += 4) {
+    yield* pace.tick();
     const f0 = pt(x, 3);
     const b0 = pt(x, 26);
     const cur = { f: { x, y: qTop, z: f0.z }, bk: { x, y: Math.max(qTop, ctx.heightAt(x, b0.z) + 0.1), z: b0.z }, fb: { x, y: -2.2, z: f0.z } };
@@ -231,8 +279,11 @@ export function buildCove(ctx: SiteContext): KitBuild {
     }
     prev = cur;
   }
-  b.stone(orientUp(quay.geometry()), 2);
-  b.stone(orientTo(wallF.geometry(), sea), 1);
+  yield* pace.tick();
+  b.stone(orientUp(yield* quay.geometrySteps()), 2);
+  yield* pace.tick();
+  b.stone(orientTo(yield* wallF.geometrySteps(), sea), 1);
+  yield* pace.tick();
   // Coping, bollards, lamps along the quay edge.
   for (let x = qx0 + 6; x <= qx1 - 6; x += 12) {
     const p = pt(x, 3.6);
@@ -263,11 +314,13 @@ export function buildCove(ctx: SiteContext): KitBuild {
     ],
   ];
   const lights: { x: number; z: number; colour: string }[] = [];
-  moles.forEach((m, mi) => {
+  for (let mi = 0; mi < moles.length; mi += 1) {
+    const m = moles[mi];
     const pts = m.map((q) => pt(q.x, q.sd));
     const curve = new THREE.CatmullRomCurve3(pts.map((p) => new THREE.Vector3(p.x, 0, p.z)));
     const n = Math.ceil(curve.getLength() / 5);
     for (let k = 0; k < n; k += 1) {
+      yield* pace.tick();
       const a = curve.getPointAt(k / n);
       const c = curve.getPointAt((k + 1) / n);
       const len = a.distanceTo(c);
@@ -290,7 +343,7 @@ export function buildCove(ctx: SiteContext): KitBuild {
     }
     const end = curve.getPointAt(1);
     lights.push({ x: end.x, z: end.z, colour: mi === 0 ? "#d9382f" : "#2f9a4a" });
-  });
+  }
   for (const l of lights) {
     b.vc(pcyl(1.1, 1.3, 5.2, l.colour, l.x, 2.7, l.z, 10));
     b.vc(pcyl(1.2, 1.2, 0.8, "#ffffff", l.x, 4.6, l.z, 10));
@@ -316,6 +369,7 @@ export function buildCove(ctx: SiteContext): KitBuild {
     ["harbour-flagpole", 110, 18],
   ];
   for (const [id, dx, sd] of props) {
+    yield* pace.tick();
     const def = HARBOUR_PROPS.find((p) => p.id === id);
     if (!def) continue;
     const p = pt(C.x + dx, sd);
@@ -348,6 +402,7 @@ export function buildCove(ctx: SiteContext): KitBuild {
     ["harbour-fishing-boat", 20, -70, 1.2],
   ];
   for (const [id, dx, sd, yaw] of moor) {
+    yield* pace.tick();
     const def = HARBOUR_PROPS.find((p) => p.id === id);
     if (!def) continue;
     const p = pt(C.x + dx, sd);
@@ -363,7 +418,8 @@ export function buildCove(ctx: SiteContext): KitBuild {
     root.add(g);
   }
 
-  b.build(root);
+  yield;
+  yield* b.buildSteps(root);
   return kitOf(root, (t) => {
     for (const { o, ph } of bob) {
       o.position.y = Math.sin(t * 1.1 + ph) * 0.08;

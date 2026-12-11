@@ -1,6 +1,6 @@
 import { clamp, smoothstep } from "../../core/math";
 import { VOLCANO } from "../mainlandLayout";
-import { ASHCROWN_RIM as RIM, ASHCROWN_SITES, ashcrownPlan, ashcrownProfile as newProfile, type AshcrownPlan } from "../roads/ashcrownPlan";
+import { ASHCROWN_RIM as RIM, ashcrownPlan, ashcrownProfile as newProfile, plateauDistance, plateauY, type AshcrownPlan } from "../roads/ashcrownPlan";
 
 /**
  * Mount Ashcrown's terrain for the summit road (world/roads/ashcrown.ts):
@@ -123,35 +123,24 @@ export function ashcrownGround(x: number, z: number, h: number, base: (x: number
   const plan = ashcrownPlan();
   const b0 = plan.bounds;
   if (x < b0.minX - BENCH_REACH || x > b0.maxX + BENCH_REACH || z < b0.minZ - BENCH_REACH || z > b0.maxZ + BENCH_REACH) return h;
-  // Pads first: the road bench wins where the plaza meets the final ramp.
-  return roadBench(x, z, sitePads(x, z, h, base), base);
+  // The plateau first: the road bench runs over it at the same level.
+  return roadBench(x, z, plateau(x, z, h), base);
 }
 
-type SitePad = { x: number; z: number; r: number; blend: number; y: number };
-let pads: SitePad[] | null = null;
+/** Farthest (m) the plateau's blend reaches beyond its edge. */
+const PLATEAU_BLEND = 72;
 
-/** Summit plaza (at the road's summit level) and the observatory's platform on the rim. */
-function sitePads(x: number, z: number, h: number, base: (x: number, z: number) => number) {
-  if (!pads) {
-    const plan = ashcrownPlan();
-    const design = plan.design(base);
-    const S = ASHCROWN_SITES;
-    pads = [
-      { x: S.plaza.at[0], z: S.plaza.at[1], r: S.plaza.r, blend: S.plaza.blend, y: design[plan.summit] - 0.35 },
-      { x: S.observatory.at[0], z: S.observatory.at[1], r: S.observatory.r, blend: S.observatory.blend, y: base(S.observatory.at[0], S.observatory.at[1]) + 1 },
-    ];
-  }
-  for (const p of pads) {
-    const d = Math.hypot(x - p.x, z - p.z);
-    if (d >= p.r + p.blend) continue;
-    h += (p.y - h) * (1 - smoothstep(p.r, p.r + p.blend, d));
-  }
-  return h;
-}
-
-/** Flat summit sites (centre, radius, platform height) once the terrain is built. */
-export function ashcrownSitePads() {
-  return pads;
+/**
+ * The summit plateau (world/roads/ashcrownPlan.ts): one smooth shelf at the
+ * road's level, blending into the rim above it, the crater and the outer
+ * slope — the bigger the cut or fill, the longer the blend.
+ */
+function plateau(x: number, z: number, h: number) {
+  const d = plateauDistance(x, z);
+  if (d >= PLATEAU_BLEND) return h;
+  const y = plateauY(x, z) - 0.3;
+  const blend = clamp(Math.abs(h - y) * 2.2 + 14, 14, PLATEAU_BLEND);
+  return h + (y - h) * (1 - smoothstep(0, blend, d));
 }
 
 function roadBench(x: number, z: number, h: number, base: (x: number, z: number) => number): number {

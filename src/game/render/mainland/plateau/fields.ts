@@ -1,3 +1,4 @@
+import { addFloraKeepOut } from "../../flora";
 import * as THREE from "three";
 import { createRng } from "../../../core/math";
 import { floraMaterial } from "../../flora";
@@ -317,6 +318,25 @@ function buildDistillery(sink: Sink, spec: DistillerySpec, heightAt: (x: number,
 
 // -------------------------------------------------------------------- build
 
+/** Planted rows stay tree-free: discs over the plot (+ a canopy's reach round it). */
+function keepTreesOut(f: FieldSpec) {
+  const [W, D] = f.size;
+  const R = 7;
+  const step = 9;
+  const c = Math.cos(f.heading);
+  const s = Math.sin(f.heading);
+  const discs: { x: number; z: number; r: number }[] = [];
+  const nu = Math.max(1, Math.ceil(W / step));
+  const nv = Math.max(1, Math.ceil(D / step));
+  for (let i = 0; i <= nu; i += 1)
+    for (let j = 0; j <= nv; j += 1) {
+      const u = -W / 2 + (W * i) / nu;
+      const v = -D / 2 + (D * j) / nv;
+      discs.push({ x: f.centre.x + c * u + s * v, z: f.centre.z - s * u + c * v, r: R });
+    }
+  addFloraKeepOut(discs);
+}
+
 export function buildFieldDressing(ctx: SiteContext, spec: FieldDressingSpec): FieldDressingBuild {
   const { heightAt } = ctx;
   const rng = createRng(ctx.seed);
@@ -329,6 +349,7 @@ export function buildFieldDressing(ctx: SiteContext, spec: FieldDressingSpec): F
 
   for (const f of spec.fields) {
     const pitch = f.rowSpacing ?? (f.kind === "lavender" ? 1.8 : f.kind === "sunflower" ? 1.2 : 6);
+    if (f.kind !== "hay") keepTreesOut(f);
     if (spec.ground !== false) fieldGround(sink, f, pitch, heightAt);
     if (f.kind === "hay") {
       if (!hay) continue;
@@ -344,6 +365,7 @@ export function buildFieldDressing(ctx: SiteContext, spec: FieldDressingSpec): F
         const l = (rng() - 0.5) * (D - 8);
         const x = f.centre.x + ax * a + lx * l;
         const z = f.centre.z + az * a + lz * l;
+        if (ctx.roadDistance && ctx.roadDistance(x, z) < 4) continue;
         bakeProp(sink, hay, rng, trs(x, heightAt(x, z) - 0.09, z, rng() * Math.PI * 2));
       }
     } else plantRows(lists, f as FieldSpec & { kind: "lavender" | "sunflower" }, pitch, heightAt, rng);

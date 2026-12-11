@@ -160,6 +160,8 @@ function woodsAt(x: number, z: number, h: number, Z: MainlandZones) {
   let woods = smoothstep(0.15, 0.55, f) * (1 - Z.plateau * 0.6) * (1 - Z.city) * (1 - Z.pad) * (1 - Z.dune * 0.7) * (1 - Z.vineyard);
   // Ashcrown's pine skirts.
   if (Z.volcR < 5200) woods = Math.max(woods, (1 - smoothstep(2600, 5000, Z.volcR)) * (1 - smoothstep(380, 640, h)) * smoothstep(-0.5, 0.2, f));
+  // Hollowpine's pinewoods (world/terrain/hollowpine.ts): near-continuous, glades from the noise.
+  if (Z.forest > 0) woods = Math.max(woods, Z.forest * smoothstep(-0.8, -0.25, f));
   return woods * (1 - Z.lava);
 }
 
@@ -206,7 +208,7 @@ function cellInfo(ix: number, iz: number): CellInfo {
   if (Z.sd < COAST_BUFFER + 40) return info;
   const district = smoothstep(-0.35, 0.05, farmNoise(sx / 1400, sz / 1400)) * (1 - Z.city) + Z.plateau * 0.8 + Z.vineyard;
   if (district < 0.5) return info;
-  if (Z.dune > 0.15 || Z.pad > 0.15 || Z.lava > 0.02 || Z.castle > 0.3 || Z.city > 0.5 || Z.channel < 3) return info;
+  if (Z.dune > 0.15 || Z.pad > 0.15 || Z.lava > 0.02 || Z.castle > 0.3 || Z.city > 0.5 || Z.channel < 3 || Z.forest > 0.2) return info;
   const h = mainlandHeight(sx, sz);
   if (h < 3.5 || h > 360) return info;
   if (woodsAt(sx, sz, h, Z) > 0.45) return info;

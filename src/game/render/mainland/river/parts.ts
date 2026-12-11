@@ -1,5 +1,7 @@
 import * as THREE from "three";
-import { at, mergeParts, paint, type Geo } from "../../props/countryside-geo";
+import { at, mergeParts, paint, prep, type Geo } from "../../props/countryside-geo";
+import { mergeSteps } from "../castle/common";
+import { runSteps, type KitSteps } from "../steps";
 import { bakedGlowMaterial, bakedMaterial, pbox, pcyl } from "../../props/kit";
 
 /**
@@ -56,6 +58,10 @@ export class Collector {
     return this;
   }
   build(name: string, shadow = true) {
+    return runSteps(this.buildSteps(name, shadow));
+  }
+  /** `build`, sliced (mainland/steps.ts): the merges run in bounded steps. */
+  *buildSteps(name: string, shadow = true) {
     const out: { mesh: THREE.Mesh; starts: Float32Array; offsets: Uint32Array }[] = [];
     const group = new THREE.Group();
     group.name = name;
@@ -65,7 +71,7 @@ export class Collector {
     ] as const) {
       if (!list.length) continue;
       const sorted = [...list].sort((a, b) => a.s - b.s);
-      const geo = mergeParts(sorted.map((p) => p.g));
+      const geo = yield* mergePartsSteps(sorted.map((p) => p.g));
       const starts = new Float32Array(sorted.length);
       const offsets = new Uint32Array(sorted.length + 1);
       let o = 0;
@@ -101,6 +107,34 @@ export class Collector {
     for (const { mesh } of out) triangles += mesh.geometry.attributes.position.count / 3;
     return { group, window, triangles, meshes: out.map((o) => o.mesh) };
   }
+}
+
+/** Vertices prepared per step by `mergePartsSteps`. */
+const PREP_STEP = 12_000;
+
+/** `mergeParts` (props/countryside-geo), sliced: parts prepared a few at a time, then copied in bounded steps — same result. */
+function* mergePartsSteps(parts: Geo[]): KitSteps<Geo> {
+  const clean: Geo[] = [];
+  let work = 0;
+  for (const p of parts) {
+    const g = prep(p);
+    for (const name of Object.keys(g.attributes)) {
+      if (name !== "position" && name !== "normal" && name !== "color") g.deleteAttribute(name);
+    }
+    g.morphAttributes = {};
+    clean.push(g);
+    work += g.attributes.position.count;
+    if (work > PREP_STEP) {
+      work = 0;
+      yield;
+    }
+  }
+  const merged = yield* mergeSteps(clean);
+  if (!merged) throw new Error("mergeParts: incompatible geometries");
+  yield;
+  merged.computeBoundingBox();
+  merged.computeBoundingSphere();
+  return merged;
 }
 
 /** Box between two points along its length (x = width, y = height, along = a→b). Bottom at a.y/b.y. */

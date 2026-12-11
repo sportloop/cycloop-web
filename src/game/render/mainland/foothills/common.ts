@@ -4,6 +4,8 @@ import { addShaderPatch, toonVertexColors } from "../../toon";
 import { ATMO_UNIFORMS } from "../../atmosphere/uniforms";
 import { prep, seeded, type Geo } from "../../props/countryside-geo";
 import type { KitBuild, PathXZ } from "../types";
+import { mergeSteps } from "../castle/common";
+import type { KitSteps } from "../steps";
 
 /**
  * Shared helpers for the foothills kits: seeded rng, polygon / path maths,
@@ -149,21 +151,46 @@ export function masonry(geo: Geo, amount = 1): Geo {
 
 /** Merge painted parts (position / normal / color, optional aMortar). */
 export function mergeVC(parts: Geo[]): Geo {
-  const clean = parts.map((p) => {
-    const g = prep(p);
-    for (const name of Object.keys(g.attributes)) {
-      if (name !== "position" && name !== "normal" && name !== "color" && name !== "aMortar") g.deleteAttribute(name);
-    }
-    if (!g.attributes.color) {
-      const c = new Float32Array(g.attributes.position.count * 3).fill(1);
-      g.setAttribute("color", new THREE.BufferAttribute(c, 3));
-    }
-    if (!g.attributes.aMortar) g.setAttribute("aMortar", new THREE.BufferAttribute(new Float32Array(g.attributes.position.count), 1));
-    g.morphAttributes = {};
-    return g;
-  });
-  const merged = mergeGeometries(clean, false);
+  const merged = mergeGeometries(parts.map(cleanVC), false);
   if (!merged) throw new Error("mergeVC: incompatible geometries");
+  merged.computeBoundingBox();
+  merged.computeBoundingSphere();
+  return merged;
+}
+
+/** A part in `mergeVC`'s layout: position / normal / color / aMortar, non-indexed. */
+function cleanVC(p: Geo): Geo {
+  const g = prep(p);
+  for (const name of Object.keys(g.attributes)) {
+    if (name !== "position" && name !== "normal" && name !== "color" && name !== "aMortar") g.deleteAttribute(name);
+  }
+  if (!g.attributes.color) {
+    const c = new Float32Array(g.attributes.position.count * 3).fill(1);
+    g.setAttribute("color", new THREE.BufferAttribute(c, 3));
+  }
+  if (!g.attributes.aMortar) g.setAttribute("aMortar", new THREE.BufferAttribute(new Float32Array(g.attributes.position.count), 1));
+  g.morphAttributes = {};
+  return g;
+}
+
+/** Vertices prepared per step by `mergeVCSteps`. */
+const CLEAN_STEP = 12_000;
+
+/** `mergeVC`, sliced (mainland/steps.ts): parts prepared a few at a time, then copied in bounded steps — same result. */
+export function* mergeVCSteps(parts: Geo[]): KitSteps<Geo> {
+  const clean: Geo[] = [];
+  let work = 0;
+  for (const p of parts) {
+    clean.push(cleanVC(p));
+    work += p.attributes.position.count;
+    if (work > CLEAN_STEP) {
+      work = 0;
+      yield;
+    }
+  }
+  const merged = yield* mergeSteps(clean);
+  if (!merged) throw new Error("mergeVC: incompatible geometries");
+  yield;
   merged.computeBoundingBox();
   merged.computeBoundingSphere();
   return merged;

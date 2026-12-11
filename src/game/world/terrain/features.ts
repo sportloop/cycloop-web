@@ -48,7 +48,7 @@ export const GORGE = {
   roadLat: 29,
   ledge: 3.9,
   /** Where the east wall starts (m from the river), the west wall. */
-  eastWall: 40,
+  eastWall: 33,
   westWall: 23,
   /** Kit features (river arc lengths): a short tunnel through a spur, a rock gallery. */
   tunnel: { t: 6700, half: 24 },

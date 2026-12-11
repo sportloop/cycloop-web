@@ -307,7 +307,9 @@ export function* signageSteps(ctx: SiteContext, plan: SignagePlan, opts: Signage
   const cull = opts.cullDistance ?? 650;
   const printCull = opts.printDistance ?? 260;
   const icons: IconId[] = ["arrow", "slope", "bend", "cow", "train", "cobbles", "gravel", "chevrons"];
-  const atlas = new SignAtlas(signageStrings(plan), icons);
+  const atlas = new SignAtlas(signageStrings(plan), icons, [], { deferDraw: true });
+  yield;
+  yield* atlas.drawSteps();
   const mesher = new Mesher();
   const c: Ctx = { mesher, atlas };
   const base = new THREE.Matrix4();
@@ -316,9 +318,12 @@ export function* signageSteps(ctx: SiteContext, plan: SignagePlan, opts: Signage
   const pos = new THREE.Vector3();
   const box3 = new THREE.Box3();
   yield;
-  let n = 0;
+  let t = performance.now();
   for (const it of plan.items) {
-    if (++n % 16 === 0) yield;
+    if (performance.now() - t > 1.5) {
+      yield;
+      t = performance.now();
+    }
     const ground = ctx.heightAt(it.x, it.z);
     pos.set(it.x, ground, it.z);
     box3.expandByPoint(pos);
@@ -329,7 +334,8 @@ export function* signageSteps(ctx: SiteContext, plan: SignagePlan, opts: Signage
   const camera = new THREE.Vector3(0, 1e6, 0);
   const mats = signMaterials(atlas.texture, camera, cull, printCull);
   yield;
-  const geos = mesher.build();
+  const geos = yield* mesher.buildSteps();
+  yield;
   const group = new THREE.Group();
   group.name = "signage";
   const solid = new THREE.Mesh(geos.solid, mats.solid);

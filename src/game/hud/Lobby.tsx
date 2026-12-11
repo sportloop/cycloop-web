@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 
 import type { Workout } from "@/machines/types";
 import WorkoutPreview from "@/modules/workout/WorkoutPreview";
@@ -13,6 +13,38 @@ import { glass } from "./Hud";
 import type { StoredRiderSettings } from "./settings";
 import { RouteDetails, RouteList, useMediaQuery, useWorldMap, WorldMap } from "./worldmap";
 import { ROUTE_COLOUR } from "./worldmap/theme";
+import { getWorld } from "../world/island";
+import { ACHIEVEMENTS, loadCoverage } from "../world/roadCoverage";
+
+/** Ride-every-road progress from this browser's saved rides (read on mount: localStorage). */
+function useRoadProgress() {
+  const [progress, setProgress] = useState<{ ridden: number; total: number; tour: boolean } | null>(null);
+  useEffect(() => {
+    const c = loadCoverage(getWorld().roads);
+    setProgress({ ...c.progress(), tour: c.hasAward(ACHIEVEMENTS.tour.id) });
+  }, []);
+  return progress;
+}
+
+/** "Roads ridden 37 / 52" with a bar, and the Tour of Cycloopia badge once earned. */
+function RoadProgress({ progress }: { progress: { ridden: number; total: number; tour: boolean } }) {
+  const share = progress.total ? progress.ridden / progress.total : 0;
+  return (
+    <div
+      className="flex shrink-0 items-center gap-2 whitespace-nowrap text-[0.65rem] font-bold text-white/70"
+      title={progress.tour ? `${ACHIEVEMENTS.tour.name}: ${ACHIEVEMENTS.tour.detail}` : "Ride every road in Cycloopia for the Tour of Cycloopia achievement"}
+    >
+      <span className="uppercase tracking-[0.16em] text-white/45">Roads ridden</span>
+      <span className="tabular-nums text-white">
+        {progress.ridden} / {progress.total}
+      </span>
+      <span className="h-1.5 w-16 overflow-hidden rounded-full bg-white/10" aria-hidden>
+        <span className="block h-full rounded-full bg-amber-400" style={{ width: `${Math.round(share * 100)}%` }} />
+      </span>
+      {progress.tour && <span className="rounded-full bg-amber-400/90 px-2 py-0.5 text-[0.6rem] font-black text-black">♛ {ACHIEVEMENTS.tour.name}</span>}
+    </div>
+  );
+}
 
 export type WorkoutOption = { id: string; workout: Workout; duration: number };
 
@@ -71,6 +103,7 @@ export function Lobby({
   const wide = useMediaQuery("(min-width: 1024px)");
   const pick = (id: string) => set("routeId", id);
   const mapData = useMemo(() => ({ ...data, routes: offered }), [data, offered]);
+  const roadProgress = useRoadProgress();
 
   const map = (cls: string) => (
     <WorldMap data={mapData} terrain={terrain} selectedId={route.id} hoverId={hover} onSelect={pick} onHover={setHover} className={cls} />
@@ -96,6 +129,11 @@ export function Lobby({
               </>
             )}
           </div>
+          {roadProgress && (!wide || !showMap) && (
+            <div className="mt-2">
+              <RoadProgress progress={roadProgress} />
+            </div>
+          )}
         </div>
 
         {/* Narrow screens: the map lives in the panel. Wide: in its own card (details move here when it's hidden). */}
@@ -245,8 +283,9 @@ export function Lobby({
           <div className="flex items-center justify-between gap-3 px-5 pt-3 pb-2">
             <div className="flex items-baseline gap-3">
               <span className="font-display text-lg font-black tracking-tight">World map</span>
-              <span className="hidden xl:inline text-[0.6rem] font-bold text-white/40">Click a route to pick it · drag to explore · scroll to zoom</span>
+              <span className="hidden 2xl:inline text-[0.6rem] font-bold text-white/40">Click a route to pick it · drag to explore · scroll to zoom</span>
             </div>
+            {roadProgress && <RoadProgress progress={roadProgress} />}
             <div className="flex items-center gap-3">
               <Legend />
               <button

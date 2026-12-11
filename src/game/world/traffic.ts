@@ -1,7 +1,7 @@
 import { clamp, createRng, smoothstep, wrap } from "../core/math";
 import type { Route } from "../core/route";
 import { getWorld } from "./island";
-import type { RouteRoad } from "./routeRoads";
+import { LEDGE_MARGIN, type RouteRoad } from "./routeRoads";
 
 /**
  * Live public roads crossing the island, separate from the closed race route.
@@ -52,6 +52,8 @@ export type CorridorPath = {
   flat: number;
   /** Spans (along-path m) on a deck over water: no grading there. */
   noCarve?: [number, number][];
+  /** Per sample 0..1: grading narrowed to the bed + `LEDGE_MARGIN` (cliff / ledge roads, see RouteRoad.ledge). */
+  ledge?: Float32Array;
 };
 
 export type PathSample = { x: number; y: number; z: number; tx: number; tz: number; grade: number };
@@ -439,6 +441,7 @@ export function buildTrafficNetwork(
     carveTo: r.closed ? r.count * PATH_STEP : r.length,
     flat: 3.2,
     noCarve: r.bridges.length ? r.bridges : undefined,
+    ledge: r.ledge,
   }));
 
   // --- Spatial grid over every path sample for carve / proximity queries.
@@ -526,6 +529,9 @@ export function buildTrafficNetwork(
     return hitCount > 0;
   };
 
+  /** Diagonal (m) of a leaf terrain cell (render/workers/terrainNode.ts). */
+  const LATTICE_DIAGONAL = (3200 / 360) * Math.SQRT2;
+
   const carve = (x: number, z: number, base: number) => {
     // Islet (the far end of the causeway).
     const id2 = (x - ISLET.x) ** 2 + (z - ISLET.z) ** 2;
@@ -550,15 +556,49 @@ export function buildTrafficNetwork(
         if (lon > 3) continue;
       }
       const bed = p.ys[i] - 0.3;
-      const flat = p.half + p.flat;
+      const ledge = p.ledge ? p.ledge[i] : 0;
+      let flat = p.half + p.flat;
       // Near tunnel portals the cutting is retained by the wing walls: steep and narrow.
       const steep = p.kind === "highway" ? 1 - smoothstep(0, 60, Math.min(s - p.carveFrom, p.carveTo - s)) : 0;
-      const slopeW = Math.min(48, Math.abs(h - bed) * (1.35 - 1.05 * steep) + 4 - 2 * steep);
+      let slopeW = Math.min(48, Math.abs(h - bed) * (1.35 - 1.05 * steep) + 4 - 2 * steep);
+      if (ledge > 0) {
+        // Cliff / ledge road: only the bed + a narrow margin, then a near-vertical cut / fill.
+        flat += (p.half + LEDGE_MARGIN - flat) * ledge;
+        slopeW += (Math.min(slopeW, 2.5) - slopeW) * ledge;
+      }
       const t = smoothstep(0, 1, (lat - flat) / slopeW);
       const w = (1 - t) * along;
       h = h + (bed - h) * w;
     }
-    return h;
+    return clearRoads(x, z, h);
+  };
+
+  /**
+   * Keep the *drawn* ground off the roads: terrain is meshed on a ~8.9 m
+   * lattice, so a steep bank just past a road's shoulder would be pulled over
+   * the tarmac by the triangles that span it. Within a lattice diagonal of a
+   * road's edge the ground may only rise so far that no such triangle reaches
+   * the road (exact bound for a bed 0.3 m down). A road's own bed is never cut
+   * away for a lower neighbour. Uses the hits of the last `query`.
+   */
+  const clearRoads = (x: number, z: number, h: number) => {
+    let cap = Infinity;
+    let own = Infinity;
+    for (let k = 0; k < hitCount; k += 1) {
+      const pi = hit[k];
+      const p = paths[pi];
+      if (p.kind === "track") continue;
+      if (bestD[pi] > (p.half + LATTICE_DIAGONAL) ** 2) continue;
+      const i = bestI[pi];
+      const s = i * PATH_STEP;
+      if (s < p.carveFrom || s > p.carveTo) continue;
+      if (p.noCarve && p.noCarve.some(([a, b]) => s > a && s < b)) continue;
+      const d = Math.sqrt(bestD[pi]) - p.half;
+      const bed = p.ys[i] - 0.3;
+      if (d < 1) own = Math.min(own, bed);
+      cap = Math.min(cap, bed + (d <= 0 ? 0 : (0.3 * d) / Math.max(1e-3, LATTICE_DIAGONAL - d)));
+    }
+    return Math.min(h, own < Infinity ? own : cap);
   };
 
   const edgeDistance = (x: number, z: number, maxDistance = 40, live = false) => {

@@ -1,7 +1,7 @@
 import type { World } from "../../../world/island";
 import { NODE } from "../../../world/mainlandLayout";
 import { ASHCROWN_ROADS } from "../../../world/roads/ashcrown";
-import { ASHCROWN_RIM, ASHCROWN_SITES, ashcrownPlan } from "../../../world/roads/ashcrownPlan";
+import { ASHCROWN_RIM, ashcrownPlan } from "../../../world/roads/ashcrownPlan";
 import type { MainlandKitFactory } from "../../mainlandKits";
 import { nearestAsh, sampleAsh, type AshHairpin, type AshKm, type AshPath } from "./path";
 import { buildAshcrownRoad } from "./road";
@@ -10,8 +10,8 @@ import { buildAshcrownSummit } from "./summit";
 /**
  * Mount Ashcrown's kits (render/mainlandKits.ts adds them with one line):
  * the road dressing in ~1.5 km chunks along the chain (walls, hairpins,
- * boards, cover, fans) and the summit (gantry, plaza, café, observatory,
- * crater).
+ * boards, cover, fans) and the summit plateau (gate, hotel, café,
+ * observatory, viewpoint, crater).
  */
 
 const STEP = 2;
@@ -28,6 +28,7 @@ export function ashcrownPath(world: World): AshPath | null {
   const zs: number[] = [];
   const parts: number[] = [];
   const halves: number[] = [];
+  let komS = 0;
   let summitS = 0;
   let wfS = 0;
   let total = 0;
@@ -49,7 +50,11 @@ export function ashcrownPath(world: World): AshPath | null {
       halves.push(e.style.half);
     }
     total += len;
-    if (part === 0) summitS = total;
+    if (part === 0) {
+      // The climb's last section is the plateau.
+      komS = summitS;
+      summitS = total;
+    }
     if (part === 1) wfS = total;
   }
   // Resample to an exact step (sections' rounding drifts a little).
@@ -58,6 +63,7 @@ export function ashcrownPath(world: World): AshPath | null {
   for (let i = 1; i < count; i += 1) cum[i] = cum[i - 1] + Math.hypot(xs[i] - xs[i - 1], zs[i] - zs[i - 1]);
   const length = cum[count - 1];
   const scale = length / Math.max(1, total);
+  komS *= scale;
   summitS *= scale;
   wfS *= scale;
   const m = Math.round(length / STEP) + 1;
@@ -72,6 +78,7 @@ export function ashcrownPath(world: World): AshPath | null {
     count: m,
     step: length / (m - 1),
     length,
+    komS,
     summitS,
     wfS,
   };
@@ -121,9 +128,9 @@ export function ashcrownKms(P: AshPath, hairpins: AshHairpin[]): AshKm[] {
     }
     return s;
   };
-  for (let k = 1; k * 1000 < P.summitS - 50; k += 1) {
-    const s = clear(P.summitS - k * 1000, 1);
-    const ahead = Math.min(P.summitS, s + 1000);
+  for (let k = 1; k * 1000 < P.komS - 50; k += 1) {
+    const s = clear(P.komS - k * 1000, 1);
+    const ahead = Math.min(P.komS, s + 1000);
     out.push({ s, dir: 1, kmToGo: k, y: y(s), grade: (y(ahead) - y(s)) / Math.max(1, ahead - s), title: "Ashcrown" });
   }
   for (let k = 1; P.summitS + k * 1000 < P.wfS - 50; k += 1) {
@@ -181,14 +188,12 @@ export function ashcrownKitFactories(world: World): MainlandKitFactory[] {
   out.push({
     id: "ashcrown-summit",
     at: { x: cx, z: cz },
-    reach: ASHCROWN_RIM + 140,
+    reach: ASHCROWN_RIM + 220,
     view: 2600,
     build: (ctx) =>
       buildAshcrownSummit(ctx, {
         path: P,
         crater: { x: cx, z: cz, rim: ASHCROWN_RIM },
-        plaza: { x: ASHCROWN_SITES.plaza.at[0], z: ASHCROWN_SITES.plaza.at[1], r: ASHCROWN_SITES.plaza.r },
-        observatory: { x: ASHCROWN_SITES.observatory.at[0], z: ASHCROWN_SITES.observatory.at[1], r: ASHCROWN_SITES.observatory.r },
         clearance,
       }),
   });

@@ -14,10 +14,13 @@ import {
 import { causewayChannelAt, causewayDeckAt, channelHalf, riverAt, riverPoint, RIVER_LENGTH } from "./mainland";
 import { mapToWorld } from "./regions";
 import { NORTH_ROAD, type RouteRoadSpec } from "./routeRoads";
-import { cadenceRoadSpecs } from "./roads/cadence";
-import { featureRoadSpecs, gorgeValleyVia, southCoastVia } from "./roads/features";
+import { cadenceRoadSpecs, critSurfaceAt } from "./roads/cadence";
+import { featureRoadSpecs, gorgeLedgeAt, gorgeValleyVia, southCoastVia } from "./roads/features";
 import { ashcrownRoadSpecs } from "./roads/ashcrown";
 import { gapsRoadSpecs, lagoonRoadLeadVia } from "./roads/gaps";
+import { hollowpineRoadSpecs } from "./roads/hollowpine";
+import { grandTourRoadSpecs } from "./roads/grandTour";
+import { spokesChain, spokesDeckAt } from "./roads/spokes";
 
 /**
  * The mainland's road graph (planning map: docs/cycloopia-map.py) plus the
@@ -31,18 +34,18 @@ import { gapsRoadSpecs, lagoonRoadLeadVia } from "./roads/gaps";
  * node with four roads is two tees on opposite sides at the same spot.
  *
  * Map nodes and their degree (planned / this round):
- *  - A (4 / 3): west road through, dune road; the Hollowpine suspension bridge comes later.
+ *  - A (4 / 4): west road through, dune road, the Hollowpine suspension bridge (world/roads/hollowpine.ts).
  *  - B (4 / 4): west road through (strand → causeway), lagoon road (+ dune road just east).
  *  - C (4 / 4): Cycloop Island's north road through, causeway (C) and lagoon bridge (C′, 650 m east).
  *  - D (4 / 4): coast road through, river-valley road (north) × lagoon bridge (south).
- *  - E (2 / 2): coast road through (The Spokes join here later).
+ *  - E (2 / 2): coast road through: South Coast Road in, Spokes Road out (world/roads/spokes.ts).
  *  - V (4 / 3): west road through, river-valley road; the Ashcrown climb comes later.
  *  - G (2 / 2): bend of the west road.
- *  - F (4 / 4): Port Cadence crit loop with the west road and the provisional coast link.
+ *  - F (4 / 4): Port Cadence crit loop with the west road and the coast chain's end (back from The Spokes).
  * Temporarily odd this round: A, V (fixed by the suspension bridge and the
- * Ashcrown climb). The coast road's E–F section is *provisional* (it stands in
- * for The Spokes so the mainland ring closes); when The Spokes are built it
- * goes and E, F stay even. Site roads add their own T-junctions (castle,
+ * Ashcrown climb). The coast road's old provisional E–F link is gone: the
+ * chain now runs E → The Spokes (islets + bridges) → F, so E and F stay
+ * even. Site roads add their own T-junctions (castle,
  * plateau, strade, winery, towpath, farm road) — see `SITE_JUNCTIONS`.
  */
 
@@ -107,8 +110,8 @@ export const MAINLAND_JUNCTIONS = {
   E: NODE.E,
   V: NODE.V,
   G: NODE.G,
-  /** Dune road onto the coast road just east of B. */
-  duneSouth: M(418, 717),
+  /** Dune road onto the coast road east of B, opposite the saltings lane (crossroads; `FEATURE_JUNCTIONS.boardwalkWest`). */
+  duneSouth: [-1660, -2330] as XZ,
   /** Market town square on the valley road (castle climb east, farm road west). */
   town: TOWN,
   /** Castle climb onto the courtyard loop. */
@@ -186,6 +189,7 @@ export function mainlandRoadSpecs(naturalHeight: (x: number, z: number) => numbe
   const tow = towpathLine(tTown + 140, tMouth - 160, 160);
   const coastCliffs = southCoastVia();
   const bLead = lagoonRoadLeadVia();
+  const spokes = spokesChain(3 + bLead.length + coastCliffs.length);
 
   return [
     {
@@ -194,6 +198,8 @@ export function mainlandRoadSpecs(naturalHeight: (x: number, z: number) => numbe
       style: "route",
       closed: true,
       via: CRIT_LOOP,
+      // The cobbled pavé on the east street (drawn by the crit kit).
+      surfaceOverride: critSurfaceAt,
       minElevation: 3,
       smoothing: 60,
       waterAt,
@@ -239,7 +245,7 @@ export function mainlandRoadSpecs(naturalHeight: (x: number, z: number) => numbe
       smoothing: 160,
     },
     {
-      // B → D → E → F along the south coast.
+      // B → D → E along the south coast, over The Spokes' bridges and islets to F (world/roads/spokes.ts).
       id: R.coast,
       name: "Coast Road",
       style: "route",
@@ -253,18 +259,16 @@ export function mainlandRoadSpecs(naturalHeight: (x: number, z: number) => numbe
         NODE.D, // 3
         // Clifftop road over the white cliffs and the fishing cove (world/roads/features.ts).
         ...coastCliffs,
-        NODE.E, // 4 + coastCliffs.length
-        M(828, 648),
-        M(856, 596),
-        M(872, 548),
+        NODE.E, // 3 + bLead.length + coastCliffs.length
+        ...spokes.via,
       ],
       sections: [
         { id: R.lagoonRoad, name: "Lagoon Road", style: "route", to: 3 + bLead.length },
         { id: R.southCoast, name: "South Coast Road", style: "route", to: 3 + bLead.length + coastCliffs.length },
-        { id: R.cadenceCoast, name: "Cadence Coast Road", style: "route", provisional: true },
+        ...spokes.sections,
       ],
       minElevation: 2.6,
-      minAt: riverClearance,
+      minAt: (x, z) => Math.max(riverClearance(x, z), spokesDeckAt(x, z)),
       waterAt,
       maxGrade: 0.1,
       smoothing: 140,
@@ -278,6 +282,8 @@ export function mainlandRoadSpecs(naturalHeight: (x: number, z: number) => numbe
       to: { edge: R.coast, at: NODE.D },
       // Through Cadence Gorge on the east-bank ledge (world/roads/features.ts).
       via: [M(580, 420), M(560, 448), J.plateauWest, ...gorgeValleyVia(), TOWN, M(531, 650), M(534, 690), M(538, 712)],
+      // On the gorge ledge only the road bed is graded (the east wall stays a wall).
+      ledgeAt: gorgeLedgeAt,
       minElevation: 2.6,
       minAt: riverClearance,
       waterAt,
@@ -310,7 +316,7 @@ export function mainlandRoadSpecs(naturalHeight: (x: number, z: number) => numbe
       style: "lane",
       from: { edge: R.west, at: NODE.A },
       to: { edge: R.coast, at: J.duneSouth },
-      via: [M(392, 448), M(420, 482), M(432, 540), M(428, 600), M(410, 648), M(410, 690)],
+      via: [M(392, 448), M(420, 482), M(432, 540), M(428, 600), M(410, 648), M(411, 690), M(421, 709)],
       minElevation: 2.6,
       waterAt,
       maxGrade: 0.08,
@@ -443,5 +449,9 @@ export function mainlandRoadSpecs(naturalHeight: (x: number, z: number) => numbe
     ...ashcrownRoadSpecs(),
     // Airfield Lane: Via Recta → past the airfield gate → strade loop (world/roads/gaps.ts).
     ...gapsRoadSpecs(),
+    // Hollowpine: Narrows Bridge from Wf, the island's roads, the suspension bridge to A (world/roads/hollowpine.ts).
+    ...hollowpineRoadSpecs(naturalHeight),
+    // Grand Tour: the lanes that make every junction even (world/roads/grandTour.ts).
+    ...grandTourRoadSpecs(),
   ];
 }

@@ -1,7 +1,7 @@
 import type { World } from "../../../world/island";
 import type { MainlandKitFactory } from "../../mainlandKits";
 import { CRIT_CORNERS } from "../../../world/mainlandLayout";
-import { CADENCE_JUNCTIONS, CADENCE_ROADS, DECK_Y, DOCKS, MARINA_MOUTH, QUAY_Y, SEA_WALL } from "../../../world/roads/cadence";
+import { CADENCE_JUNCTIONS, CADENCE_ROADS, CRIT_PAVE, DECK_Y, DOCKS, MARINA_MOUTH, QUAY_Y, SEA_WALL } from "../../../world/roads/cadence";
 import { HARBOUR_HILL, MARINA } from "../../../world/terrain/cadence";
 import type { PathXZ } from "../types";
 import { harbourSteps, promenadeSteps } from "./waterfront";
@@ -91,7 +91,6 @@ export function cadenceKits(world: World): MainlandKitFactory[] {
   const corners = CRIT_CORNERS;
   const cx = corners.reduce((a, c) => a + c[0], 0) / corners.length;
   const cz = corners.reduce((a, c) => a + c[1], 0) / corners.length;
-  const [B, C] = [corners[1], corners[2]];
   kits.push({
     id: "cadence-crit",
     at: { x: cx, z: cz },
@@ -104,13 +103,8 @@ export function cadenceKits(world: World): MainlandKitFactory[] {
         crit: "cadence-crit",
         corners,
         finish: { x: CADENCE_JUNCTIONS.critFinish[0], z: CADENCE_JUNCTIONS.critFinish[1] },
-        // The cobbled east street (B → C), clear of the corners.
-        cobbles: [
-          [
-            [B[0], B[1] + 26],
-            [C[0], C[1] - 22],
-          ],
-        ],
+        // The cobbled east street (corner B → C), clear of the corners (ridden as cobbles: world/roads/cadence.ts).
+        cobbles: [CRIT_PAVE],
         name: "Port Cadence Crit",
       }),
   });

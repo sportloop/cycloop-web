@@ -4,11 +4,11 @@ import { STRAND } from "../../../world/mainlandLayout";
 import { FEATURE_ROADS, PIER, STRAND_GANTRIES } from "../../../world/roads/features";
 import { CLIFFS, getLake, GORGE, gorgeRidge, lighthouseSpot, sdLine } from "../../../world/terrain/features";
 import type { MainlandKitFactory } from "../../mainlandKits";
-import { buildVillage } from "../plateau/village";
-import { buildChalkFace, buildCove, buildHeadLight } from "./cliffs";
+import { villageSteps } from "../plateau/village";
+import { chalkFaceSteps, coveSteps, headLightSteps } from "./cliffs";
 import { bounds, edgeFrames, edgeLength, edgeOf, nearestS, type Frame } from "./common";
-import { buildDam } from "./dam";
-import { buildGorge } from "./gorge";
+import { damSteps } from "./dam";
+import { gorgeSteps } from "./gorge";
 import { buildRecta } from "./recta";
 import { buildPierHead, buildSaltings, buildTimingGantry } from "./strand";
 
@@ -66,7 +66,7 @@ export function featureKitFactories(world: World): MainlandKitFactory[] {
       at: bb.at,
       reach: bb.reach + 120,
       view: 1800,
-      build: (ctx) => buildGorge(ctx, { road, half: e.style.half, tunnel, gallery }),
+      build: (ctx) => gorgeSteps(ctx, { road, half: e.style.half, tunnel, gallery }),
     });
   }
 
@@ -83,7 +83,7 @@ export function featureKitFactories(world: World): MainlandKitFactory[] {
       at: { x: (b.minX + b.maxX) / 2, z: (b.minZ + b.maxZ) / 2 },
       reach: Math.hypot(b.maxX - b.minX, b.maxZ - b.minZ) / 2,
       view: 2600,
-      build: (ctx) => buildDam(ctx, { crest, half, keeper }),
+      build: (ctx) => damSteps(ctx, { crest, half, keeper }),
     });
   }
 
@@ -122,14 +122,14 @@ export function featureKitFactories(world: World): MainlandKitFactory[] {
         at: { x: (x0 + x1) / 2, z: (zA + zB) / 2 },
         reach: Math.hypot(x1 - x0, zB - zA) / 2 + 80,
         view: 3200,
-        build: (ctx) => buildChalkFace(ctx, x0, x1),
+        build: (ctx) => chalkFaceSteps(ctx, x0, x1),
       });
     }
     const lh = lighthouseSpot();
-    out.push({ id: "feature:lighthouse", at: { x: lh.x, z: lh.z }, reach: 60, view: 4000, build: (ctx) => buildHeadLight(ctx) });
+    out.push({ id: "feature:lighthouse", at: { x: lh.x, z: lh.z }, reach: 60, view: 4000, build: (ctx) => headLightSteps(ctx) });
     const cx = CLIFFS.cove.x;
     const cz = sdLine(cx, 0);
-    out.push({ id: "feature:cove", at: { x: cx, z: cz }, reach: 260, view: 2200, build: (ctx) => buildCove(ctx) });
+    out.push({ id: "feature:cove", at: { x: cx, z: cz }, reach: 260, view: 2200, build: (ctx) => coveSteps(ctx) });
     // The cove's houses: a village along the coast road where it drops to the harbour front.
     const at = nearestS(world, COAST_ROAD, cx, sdLine(cx, 60));
     const roadPath = edgeFrames(world, COAST_ROAD, at.s - 300, at.s + 300, 3).map((f) => ({ x: f.x, y: f.y, z: f.z }));
@@ -140,7 +140,7 @@ export function featureKitFactories(world: World): MainlandKitFactory[] {
       reach: 170,
       view: 2200,
       build: (ctx) =>
-        buildVillage(ctx, { centre, roadPath, style: "provencal", name: "Chalkhaven", roadWidth: 2 * edgeOf(world, COAST_ROAD).style.half, halfLength: 80 }),
+        villageSteps(ctx, { centre, roadPath, style: "provencal", name: "Chalkhaven", roadWidth: 2 * edgeOf(world, COAST_ROAD).style.half, halfLength: 80 }),
     });
   }
 

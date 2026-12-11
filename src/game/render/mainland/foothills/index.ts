@@ -8,6 +8,7 @@ export { buildVineyardTerraces, type VineyardSpec } from "./vineyard";
 export { buildWinery, type WinerySpec } from "./winery";
 export {
   buildRailwayViaduct,
+  railwayViaductSteps,
   buildRailTunnelPortal,
   buildRailTrack,
   RAIL_ON_GROUND,
@@ -17,5 +18,5 @@ export {
   type TrainSpec,
 } from "./railway";
 export { buildWindFarm, type WindFarmSpec } from "./windfarm";
-export { buildLavaField, type LavaFieldSpec } from "./lava";
+export { buildLavaField, lavaFieldSteps, type LavaFieldSpec } from "./lava";
 export { buildHotSprings, type HotSpringsSpec } from "./hotsprings";

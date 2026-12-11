@@ -3,7 +3,8 @@ import { mainlandHeight, riverAt, riverPoint, riverWaterAt } from "../../../worl
 import { GORGE, gorgeRidge, gorgeWall } from "../../../world/terrain/features";
 import { bakedMaterial, pbox } from "../../props/kit";
 import type { KitBuild, SiteContext } from "../types";
-import { Builder, Facets, hashN, kitOf, type Frame, type P3 } from "./common";
+import { Builder, Facets, hashN, kitOf, Pacer, type Frame, type P3 } from "./common";
+import { runSteps, type KitSteps } from "../steps";
 
 /**
  * Cadence Gorge: the river's limestone slot through the ridge north of the
@@ -82,7 +83,7 @@ function invSmooth(q: number) {
  */
 const LID_ROCK = new THREE.Color("#cfc6b0");
 
-function cliffFaces(ctx: SiteContext, f: Facets) {
+function* cliffFaces(ctx: SiteContext, f: Facets, pace: Pacer): KitSteps<void> {
   const tA = GORGE.t0 - 260;
   const tB = GORGE.t1 + 260;
   const step = 4;
@@ -92,6 +93,7 @@ function cliffFaces(ctx: SiteContext, f: Facets) {
     const side = east ? 1 : -1;
     let prev: { pts: P3[]; face: number } | null = null;
     for (let t = tA; t <= tB; t += step) {
+      yield* pace.tick();
       const p = riverPoint(t);
       const nx = p.tz * side;
       const nz = -p.tx * side;
@@ -189,10 +191,11 @@ function resampleCol(c: P3[], n: number): P3[] {
 // Parapet
 // ---------------------------------------------------------------------------
 
-function parapet(b: Builder, spec: GorgeSpec, skip: (s: number) => boolean) {
+function* parapet(b: Builder, spec: GorgeSpec, skip: (s: number) => boolean, pace: Pacer): KitSteps<void> {
   const off = spec.half + 0.55;
   let acc = 0;
   for (let i = 0; i + 1 < spec.road.length; i += 1) {
+    yield* pace.tick();
     const f = spec.road[i];
     const g = spec.road[i + 1];
     acc += Math.hypot(g.x - f.x, g.z - f.z);
@@ -254,7 +257,7 @@ function rockRing(s: number, n: number): [number, number][] {
   return base.slice(0, n).map(([u, v], k) => [u + hashN(s * 0.21, k) * (k === 0 ? 0.5 : 1.4), v + hashN(s * 0.17, k + 9) * (k === 0 ? 0.3 : 1.1)]);
 }
 
-function tunnel(b: Builder, rock: Facets, inner: Facets, frames: Frame[], half: number) {
+function* tunnel(b: Builder, rock: Facets, inner: Facets, frames: Frame[], half: number, pace: Pacer): KitSteps<void> {
   if (frames.length < 4) return;
   const side = riverSide(frames[Math.floor(frames.length / 2)]);
   const bore = boreRing();
@@ -263,9 +266,11 @@ function tunnel(b: Builder, rock: Facets, inner: Facets, frames: Frame[], half: 
   const ringCol = (k: number) => (k % 3 === 0 ? "#b8ad98" : k % 3 === 1 ? "#a89f8d" : "#c6bba5");
   // Outer rock skin, inner bore.
   for (let i = 0; i + 1 < frames.length; i += 1) {
+    yield* pace.tick();
     const f = frames[i];
     const g = frames[i + 1];
     for (let k = 0; k + 1 < NR; k += 1) {
+      yield* pace.tick();
       const [u0, v0] = rings[i][k];
       const [u1, v1] = rings[i][k + 1];
       const [u2, v2] = rings[i + 1][k + 1];
@@ -273,6 +278,7 @@ function tunnel(b: Builder, rock: Facets, inner: Facets, frames: Frame[], half: 
       rock.quad(lp(f, side, u0, v0), lp(g, side, u3, v3), lp(g, side, u2, v2), lp(f, side, u1, v1), ringCol(k + i));
     }
     for (let k = 0; k + 1 < bore.length; k += 1) {
+      yield* pace.tick();
       const [u0, v0] = bore[k];
       const [u1, v1] = bore[k + 1];
       inner.quad(lp(f, side, u0, v0), lp(f, side, u1, v1), lp(g, side, u1, v1), lp(g, side, u0, v0), k % 2 ? "#6f685d" : ROCK_IN);
@@ -292,6 +298,7 @@ function tunnel(b: Builder, rock: Facets, inner: Facets, frames: Frame[], half: 
       return [arr[i][0] + (arr[i + 1][0] - arr[i][0]) * t, arr[i][1] + (arr[i + 1][1] - arr[i][1]) * t] as [number, number];
     };
     for (let k = 0; k + 1 < n; k += 1) {
+      yield* pace.tick();
       const q0 = k / (n - 1);
       const q1 = (k + 1) / (n - 1);
       const a = at(bore, q0);
@@ -308,6 +315,7 @@ function tunnel(b: Builder, rock: Facets, inner: Facets, frames: Frame[], half: 
     const fz = f.z + f.tz * dir * 0.35;
     const yaw = Math.atan2(f.tx, f.tz);
     for (let k = 0; k <= 12; k += 1) {
+      yield* pace.tick();
       const a = (k / 12) * Math.PI;
       const ru = Math.cos(a) * side;
       const rv = Math.sin(a);
@@ -318,6 +326,7 @@ function tunnel(b: Builder, rock: Facets, inner: Facets, frames: Frame[], half: 
       block(b, 1.2, k === 6 ? 1.5 : 1.05, 1.1, k === 6 ? "#efe6d2" : k % 2 ? "#d8ccb3" : "#e4d9c2", c, tan, rad);
     }
     for (const s of [-1, 1]) {
+      yield* pace.tick();
       const g = pbox(1.25, BORE_SPRING + 0.4, 1.1, "#d8ccb3", 0, -0.4, 0);
       g.rotateY(yaw);
       g.translate(fx + f.rx * s * (BORE_R + 0.45), f.y, fz + f.rz * s * (BORE_R + 0.45));
@@ -326,6 +335,7 @@ function tunnel(b: Builder, rock: Facets, inner: Facets, frames: Frame[], half: 
   }
   // Lamps along the crown.
   for (let i = 2; i < frames.length - 2; i += 5) {
+    yield* pace.tick();
     const f = frames[i];
     const g = pbox(0.5, 0.18, 1.6, "#ffe9a8", 0, 0, 0);
     g.rotateY(Math.atan2(f.tx, f.tz));
@@ -341,7 +351,7 @@ function tunnel(b: Builder, rock: Facets, inner: Facets, frames: Frame[], half: 
 
 const ROOF = 6.9;
 
-function gallery(b: Builder, rock: Facets, frames: Frame[], half: number) {
+function* gallery(b: Builder, rock: Facets, frames: Frame[], half: number, pace: Pacer): KitSteps<void> {
   if (frames.length < 4) return;
   const side = riverSide(frames[Math.floor(frames.length / 2)]);
   const outer = half + 1.4; // pier line (river side)
@@ -349,6 +359,7 @@ function gallery(b: Builder, rock: Facets, frames: Frame[], half: number) {
   const yawOf = (f: Frame) => Math.atan2(f.tx, f.tz);
   // Roof slab (a lofted box) and the rock overburden above it.
   for (let i = 0; i + 1 < frames.length; i += 1) {
+    yield* pace.tick();
     const f = frames[i];
     const g = frames[i + 1];
     const slab: [number, number][] = [
@@ -376,6 +387,7 @@ function gallery(b: Builder, rock: Facets, frames: Frame[], half: number) {
     ];
     const ring2: [number, number][] = ring.map(([u, v], k) => [u, k === 0 ? v : v + (hashN(g.s, k) - hashN(f.s, k)) * 0.5]);
     for (let k = 0; k + 1 < ring.length; k += 1) {
+      yield* pace.tick();
       const col = k % 2 ? "#c4b9a2" : "#d3c8b0";
       rock.quad(
         lp(f, side, ring[k][0], ring[k][1]),
@@ -390,11 +402,13 @@ function gallery(b: Builder, rock: Facets, frames: Frame[], half: number) {
   let last = -Infinity;
   const piers: Frame[] = [];
   for (const f of frames) {
+    yield* pace.tick();
     if (f.s - last < 6 && Math.abs(f.s - last) < 6) continue;
     last = f.s;
     piers.push(f);
   }
   for (const f of piers) {
+    yield* pace.tick();
     const p = lp(f, side, outer, 0);
     const g = pbox(1.0, ROOF + 0.2, 1.1, "#ddd2bb", 0, -0.4, 0);
     g.rotateY(yawOf(f));
@@ -402,6 +416,7 @@ function gallery(b: Builder, rock: Facets, frames: Frame[], half: number) {
     b.stone(g, 1);
   }
   for (let k = 0; k + 1 < piers.length; k += 1) {
+    yield* pace.tick();
     const a = piers[k];
     const c = piers[k + 1];
     const span = Math.hypot(c.x - a.x, c.z - a.z) - 1.0;
@@ -414,6 +429,7 @@ function gallery(b: Builder, rock: Facets, frames: Frame[], half: number) {
     const mz = (a.z + c.z) / 2 + a.rz * side * outer;
     const my = (a.y + c.y) / 2;
     for (let j = 1; j < 8; j += 1) {
+      yield* pace.tick();
       const ang = (Math.PI * j) / 8;
       const ca = Math.cos(ang);
       const sa = Math.sin(ang);
@@ -430,6 +446,7 @@ function gallery(b: Builder, rock: Facets, frames: Frame[], half: number) {
   }
   // Lamps under the roof.
   for (let i = 2; i < frames.length - 2; i += 6) {
+    yield* pace.tick();
     const f = frames[i];
     const p = lp(f, side, -half + 0.5, ROOF - 0.25);
     const g = pbox(0.45, 0.18, 1.4, "#ffe9a8", 0, 0, 0);
@@ -442,34 +459,46 @@ function gallery(b: Builder, rock: Facets, frames: Frame[], half: number) {
 // ---------------------------------------------------------------------------
 
 export function buildGorge(ctx: SiteContext, spec: GorgeSpec): KitBuild {
+  return runSteps(gorgeSteps(ctx, spec));
+}
+
+/** `buildGorge`, sliced (KitSteps): yields every ~2 ms of work. */
+export function* gorgeSteps(ctx: SiteContext, spec: GorgeSpec): KitSteps<KitBuild> {
+  const pace = new Pacer();
   const root = new THREE.Group();
   root.name = "cadence-gorge";
   const b = new Builder();
   const cliff = new Facets();
   const rock = new Facets();
   const inner = new Facets();
-  cliffFaces(ctx, cliff);
+  yield* cliffFaces(ctx, cliff, pace);
+  yield* pace.tick();
   const t0 = spec.tunnel[0]?.s ?? 0;
   const t1 = spec.tunnel[spec.tunnel.length - 1]?.s ?? 0;
   const g0 = spec.gallery[0]?.s ?? 0;
   const g1 = spec.gallery[spec.gallery.length - 1]?.s ?? 0;
   const lo = (a: number, c: number) => Math.min(a, c);
   const hi = (a: number, c: number) => Math.max(a, c);
-  parapet(b, spec, (s) => (s > lo(t0, t1) - 2 && s < hi(t0, t1) + 2) || (s > lo(g0, g1) - 1 && s < hi(g0, g1) + 1));
-  tunnel(b, rock, inner, spec.tunnel, spec.half);
-  gallery(b, rock, spec.gallery, spec.half);
+  yield* parapet(b, spec, (s) => (s > lo(t0, t1) - 2 && s < hi(t0, t1) + 2) || (s > lo(g0, g1) - 1 && s < hi(g0, g1) + 1), pace);
+  yield* pace.tick();
+  yield* tunnel(b, rock, inner, spec.tunnel, spec.half, pace);
+  yield* pace.tick();
+  yield* gallery(b, rock, spec.gallery, spec.half, pace);
   for (const f of [cliff, rock]) {
     if (f.empty) continue;
-    const m = new THREE.Mesh(f.geometry(), bakedMaterial());
+    yield;
+    const m = new THREE.Mesh(yield* f.geometrySteps(), bakedMaterial());
     m.castShadow = true;
     m.receiveShadow = true;
     root.add(m);
   }
   if (!inner.empty) {
-    const m = new THREE.Mesh(inner.geometry(), bakedMaterial());
+    yield;
+    const m = new THREE.Mesh(yield* inner.geometrySteps(), bakedMaterial());
     m.receiveShadow = true;
     root.add(m);
   }
-  b.build(root);
+  yield;
+  yield* b.buildSteps(root);
   return kitOf(root);
 }
