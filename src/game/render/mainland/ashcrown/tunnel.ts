@@ -836,6 +836,13 @@ function portal(f: Frame, fi: number, flip: boolean, H: (x: number, z: number) =
       faceTo(rock, fp(sg * WING.outer, BOT, w0), fp(sg * WING.outer, BOT, w1), fp(sg * WING.outer, t1, w1), fp(sg * WING.outer, t0, w0), "#b5aa94", OUTS);
       faceTo(rock, fp(sg * WING.inner, t0, w0), fp(sg * WING.inner, t1, w1), fp(sg * WING.outer, t1, w1), fp(sg * WING.outer, t0, w0), "#ddd2bc", { x: 0, y: 1, z: 0 });
     }
+    // The verge between the carriageway's edge and the wall (the terrain is cleared here), and its end.
+    const VERGE = 0.035;
+    const ve = WING.len + 0.4;
+    faceTo(rock, fp(sg * WALK.edge, VERGE, 0), fp(sg * WALK.edge, VERGE, ve), fp(sg * WING.inner, VERGE, ve), fp(sg * WING.inner, VERGE, 0), "#a39b8f", { x: 0, y: 1, z: 0 });
+    faceTo(rock, fp(sg * WALK.edge, VERGE, ve), fp(sg * WING.inner, VERGE, ve), fp(sg * WING.inner, BOT, ve), fp(sg * WALK.edge, BOT, ve), "#8d857a", OUTW);
+    // The walkway's end in the portal's mouth (closed down to the road).
+    faceTo(rock, fp(sg * WALK.edge, 0, 0.02), fp(sg * (R + 0.02), 0, 0.02), fp(sg * (R + 0.02), WALK.top, 0.02), fp(sg * WALK.edge, WALK.top, 0.02), "#a9a59c", OUTW);
     // The wall's end, away from the portal.
     const wl = WING.len;
     const te = tops[tops.length - 1];

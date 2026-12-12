@@ -50,10 +50,10 @@ export const GALLERY_CLIP = {
 const PAD = 0.35;
 /**
  * In front of a portal: the column cleared over the approach (`out` m long, `half` m either side of the
- * road's centreline), from `floor` m over the road up — the shoulders stay; the kit's wing walls
- * (render/mainland/ashcrown/tunnel.ts) retain the cutting along its sides.
+ * road's centreline), from `floor` m over the road up. The kit (render/mainland/ashcrown/tunnel.ts)
+ * draws the verges in it and wing walls retaining the cutting along its sides.
  */
-export const PORTAL_CLIP = { out: OUT, half: TUNNEL_BORE.r + PAD, floor: 0.25 };
+export const PORTAL_CLIP = { out: OUT, half: TUNNEL_BORE.r + PAD, floor: -2 };
 
 export const TUNNEL_CLIP_UNIFORMS = {
   uBoreA: { value: Array.from({ length: MAX }, () => new THREE.Vector4()) },
