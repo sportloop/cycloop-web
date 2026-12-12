@@ -3,6 +3,7 @@ import { paintGradient } from "../../props/countryside-geo";
 import { bakedMaterial, pbox, pcyl } from "../../props/kit";
 import { textGeometry } from "../../props/countryside-geo";
 import type { KitBuild, SiteContext } from "../types";
+import { addKitTrees } from "../../flora";
 import { Builder, hashN, kitOf, placed, type Frame } from "./common";
 
 /**
@@ -99,6 +100,7 @@ export function buildRecta(ctx: SiteContext, spec: RectaSpec): KitBuild {
     }
   }
   if (trees.length) {
+    addKitTrees("via-recta", trees.map((m) => ({ x: m.elements[12], z: m.elements[14], r: 1.3 * Math.hypot(m.elements[0], m.elements[1], m.elements[2]) })));
     const inst = new THREE.InstancedMesh(poplar(), bakedMaterial(), trees.length);
     trees.forEach((m, i) => inst.setMatrixAt(i, m));
     inst.computeBoundingSphere();

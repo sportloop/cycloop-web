@@ -35,7 +35,7 @@ export function hollowpineKitFactories(world: World): MainlandKitFactory[] {
     reach: bb.reach + 20,
     view: 4_500,
     hides: hidesOf(HR.narrows),
-    build: (ctx) => narrowsViaductSteps(ctx, { frames, half: e.style.half }),
+    build: (ctx) => narrowsViaductSteps(ctx, { frames, half: e.style.half, otherRoad: (x, z) => world.traffic.roadsNear(x, z, 0.5).some((r) => r.id !== HR.narrows) }),
   });
   out.push(...hollowpineDressingKits(world));
   return out;

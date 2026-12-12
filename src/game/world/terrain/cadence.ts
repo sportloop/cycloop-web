@@ -1,5 +1,6 @@
 import { createNoise2D, fbm } from "../../core/noise";
 import { clamp, lerp, smoothstep } from "../../core/math";
+import { CANAL, OLD_TOWN, OLD_TOWN_KICK_BEARING, PORT_QUAY_Y, ROLLERS, cityWaterSD, oldTownFlank } from "../cadenceLayout";
 
 /**
  * Port Cadence terrain (pure, deterministic, no world access), composed onto
@@ -37,8 +38,11 @@ export const DOCKS = { x0: 10200, x1: 10680, z0: -8700, z1: -8062 };
 export const MARINA = { x0: 10130, x1: 10372, z0: -8120, z1: -7958 };
 export const MARINA_MOUTH = { x0: 10360, x1: 10760, z0: -8058, z1: -8016 };
 
+/** Downtown (levelled plain under the old town, the harbour quarter and the business district). */
+const DOWNTOWN = { x: 9080, z: -7420, rx: 720, rz: 520 };
+
 /** World box this module can touch. */
-const BOX = { minX: 9050, maxX: 10900, minZ: -9350, maxZ: -6450 };
+const BOX = { minX: 8300, maxX: 10900, minZ: -9350, maxZ: -6450 };
 
 function inRect(x: number, z: number, r: { x0: number; x1: number; z0: number; z1: number }, m = 0) {
   return x > r.x0 - m && x < r.x1 + m && z > r.z0 - m && z < r.z1 + m;
@@ -74,16 +78,92 @@ export function cadenceAffects(x: number, z: number) {
   return x > BOX.minX && x < BOX.maxX && z > BOX.minZ && z < BOX.maxZ;
 }
 
-/** Waterfront water (marina, its mouth, the sea in front of the walls) — the drawbridge spans the mouth. */
+/** Waterfront water (marina, its mouth, the Vieux Port, its channel and the canal) — level 0, or null on land. */
 export function cadenceWaterAt(x: number, z: number): number | null {
   if (inRect(x, z, MARINA) || inRect(x, z, MARINA_MOUTH)) return 0;
+  if (x > 8400 && x < 10200 && z > -8050 && z < -7200 && cityWaterSD(x, z) < 0) return 0;
   return null;
 }
+
+/**
+ * Old Town hill's height above the plain: a flat plateau (the cathedral
+ * square) and flanks of bearing-dependent length (`OLD_TOWN_FLANKS`), eased
+ * in at the foot and rounded at the plateau's edge — on the east flank (the
+ * cathedral climb) the top fifth is ~1.8× as steep as the rest: the kick
+ * into the square.
+ */
+export function oldTownRise(x: number, z: number) {
+  const O = OLD_TOWN;
+  const dx = x - O.x;
+  const dz = z - O.z;
+  if (Math.abs(dx) > 420 || Math.abs(dz) > 420) return 0;
+  const d = Math.hypot(dx, dz) - O.plateau;
+  if (d <= 0) return O.rise;
+  const L = oldTownFlank(x, z);
+  if (d >= L) return 0;
+  // Kick weight: 1 straight down the climb's bearing, fading out by ±60°.
+  let da = Math.abs(Math.atan2(dz, dx) - OLD_TOWN_KICK_BEARING);
+  if (da > Math.PI) da = 2 * Math.PI - da;
+  const kick = 1 - smoothstep(0.5, 1.05, da);
+  const u = d / L;
+  return O.rise * (1 - lerp(flankShape(u, 0), flankShape(u, 1), kick));
+}
+
+/** Integrated flank profile: 0 at the plateau edge → 1 at the foot, eased at both ends; `kick` 1: the top fifth 1.8× as steep. */
+function flankShape(u: number, kick: 0 | 1) {
+  // Slope k(u), integrated numerically on a fixed table.
+  const T = (FLANK[kick] ??= (() => {
+    const n = 400;
+    const k = (t: number) => (kick && t < 0.18 ? 1.8 : 1) * smoothstep(0, 0.05, t + 0.015) * (1 - smoothstep(0.8, 1, t));
+    const acc = new Float64Array(n + 1);
+    for (let i = 1; i <= n; i += 1) acc[i] = acc[i - 1] + k((i - 0.5) / n) / n;
+    for (let i = 0; i <= n; i += 1) acc[i] /= acc[n];
+    return acc;
+  })());
+  const f = clamp(u, 0, 1) * (T.length - 1);
+  const i = Math.min(T.length - 2, Math.floor(f));
+  return T[i] + (T[i + 1] - T[i]) * (f - i);
+}
+const FLANK: (Float64Array | undefined)[] = [];
+
+/** The business district's three rollers: low rises across the crit's east-bound street. */
+export function rollersRise(x: number, z: number) {
+  if (x < 8890 || x > 9420 || z < -7240 || z > -7090) return 0;
+  // (Each rise is drawn ~25 % lower by the road's smoothing: heights are set for the ridden result.)
+  let h = 0;
+  for (const r of ROLLERS) {
+    const u = Math.abs(x - r.x) / (r.len / 2);
+    if (u >= 1) continue;
+    const lat = Math.abs(z - r.z);
+    h += r.h * 0.5 * (1 + Math.cos(Math.PI * u)) * (1 - smoothstep(30, 62, lat));
+  }
+  return h;
+}
+
+/** Quay walls: the ground steps from quay level to the water's floor within this many metres of the wall face. */
+const WALL = 2.5;
 
 /** Port Cadence's modifications on top of the mainland's padded height `h`. */
 export function cadenceTerrain(x: number, z: number, h: number): number {
   if (!cadenceAffects(x, z)) return h;
+  // Downtown's plain levelled (the mainland's plain noise takes out to ±1 m): the
+  // quay, the market street and the rollers' troughs ride flat.
+  const core = Math.hypot((x - DOWNTOWN.x) / DOWNTOWN.rx, (z - DOWNTOWN.z) / DOWNTOWN.rz);
+  if (core < 1.4) h = lerp(h, 5.3 + fbm(noise, x / 520, z / 520, 2) * 0.35, 1 - smoothstep(0.85, 1.4, core));
   h += harbourHillRise(x, z);
+  h += oldTownRise(x, z) + rollersRise(x, z);
+
+  // --- Vieux Port, its channel and the canal: quay-level banks, walled water.
+  if (x > 8400 && x < 10200 && z > -8050 && z < -7140) {
+    const wd = cityWaterSD(x, z);
+    if (wd < 60) {
+      const quayLevel = PORT_QUAY_Y + fbm(noise, x / 70, z / 70, 2) * 0.06;
+      // Ground eased down to the quay over ~45 m (the canal's banks a little steeper).
+      const reach = x < 9570 && Math.abs(z - canalZ(x)) < 80 ? 34 : 45;
+      if (wd > 0) h = lerp(quayLevel, h, smoothstep(6, reach, wd));
+      else h = lerp(quayLevel, DEEP, smoothstep(0, WALL, -wd));
+    }
+  }
 
   // --- Waterfront: land at quay level behind the walls, deep water in front.
   const quay = QUAY_Y + fbm(noise, x / 90, z / 90, 2) * 0.12;
@@ -109,6 +189,14 @@ export function cadenceTerrain(x: number, z: number, h: number): number {
     if (rd < 4) h = Math.min(h, lerp(DEEP, h, clamp((rd + 1) / 5, 0, 1)));
   }
   return h;
+}
+
+/** Canal centreline z at x (the canal runs west → east). */
+function canalZ(x: number) {
+  const L = CANAL.line;
+  if (x <= L[0][0]) return L[0][1];
+  for (let i = 0; i + 1 < L.length; i += 1) if (x <= L[i + 1][0]) return lerp(L[i][1], L[i + 1][1], (x - L[i][0]) / (L[i + 1][0] - L[i][0]));
+  return L[L.length - 1][1];
 }
 
 /** Downtown's paved plain (the city kit's zone, plus the promenade up to the sea wall). */

@@ -4,6 +4,7 @@ import { ROAD_WIDTH, SEA_LEVEL, naturalHeight, type World } from "../../world/is
 import { LANE_HALF, getLandscape, landAt, polyLength, type FeatureKind } from "../../world/landscape";
 import { isOnTrafficCorridor } from "../../world/traffic";
 import { houseGeometry, type HouseSpec } from "../structures";
+import { buildCarGeometry } from "./cars";
 import { at, blob, paint, paintFaces, paintGradient, seeded, type Geo } from "./countryside-geo";
 import { FARM_PROPS } from "./countryside-farm";
 import { PAL, geoCache, merge, pball, pbar, pbox, pcyl, prod, rbox, v3, vcMesh } from "./kit";
@@ -271,26 +272,14 @@ export function tractorGeometry(body = "#3fae4a", trim = "#ffd23f"): Geo {
   ]);
 }
 
-/** Pickup truck (front = +Z). */
+/** Pickup truck (front = +Z): the shared model (render/props/cars.ts) with a load in the bed. */
 function pickup(v: number): Geo {
   const body = ["#e2483d", "#2f7fd1", "#f6f1e7", "#5fae4a"][v % 4];
   return merge([
-    rbox(1.9, 0.7, 4.8, body, 0, 0.55, 0, 0.12),
-    rbox(1.8, 0.85, 1.9, body, 0, 1.2, 0.5, 0.15),
-    pbox(1.84, 0.55, 0.06, "#9fd8ff", 0, 1.38, 1.45),
-    pbox(0.06, 0.45, 1.5, "#9fd8ff", 0.91, 1.45, 0.5),
-    pbox(0.06, 0.45, 1.5, "#9fd8ff", -0.91, 1.45, 0.5),
-    pbox(1.7, 0.08, 1.8, "#30333f", 0, 1.22, -1.4),
-    pbox(1.94, 0.2, 0.15, "#d9dde3", 0, 0.5, 2.42),
-    pbox(0.3, 0.14, 0.05, PAL.cream, 0.6, 0.85, 2.41),
-    pbox(0.3, 0.14, 0.05, PAL.cream, -0.6, 0.85, 2.41),
-    // Load: a few sacks and a crate.
-    pbox(0.7, 0.45, 0.6, PAL.woodLight, 0.35, 1.26, -1.6),
-    pball(0.3, "#e9dcc4", -0.45, 1.5, -1.2, 0.7, 7),
-    ...wheelGeo(0.42, 0.3, 0.9, 0.42, 1.45, "#d9dde3"),
-    ...wheelGeo(0.42, 0.3, -0.9, 0.42, 1.45, "#d9dde3"),
-    ...wheelGeo(0.42, 0.3, 0.9, 0.42, -1.5, "#d9dde3"),
-    ...wheelGeo(0.42, 0.3, -0.9, 0.42, -1.5, "#d9dde3"),
+    buildCarGeometry("pickup", body),
+    // Load: a crate and a sack on the bed floor.
+    pbox(0.7, 0.45, 0.6, PAL.woodLight, 0.35, 0.88, -1.7),
+    pball(0.3, "#e9dcc4", -0.45, 1.08, -1.2, 0.7, 7),
   ]);
 }
 

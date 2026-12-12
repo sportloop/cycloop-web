@@ -1,6 +1,6 @@
 import * as THREE from "three";
 import { getWorld, type World } from "../world/island";
-import { mainlandKitFactories, mainlandRouteFurniture } from "../render/mainlandKits";
+import { mainlandKitFactories } from "../render/mainlandKits";
 import { roadDistanceOf } from "../render/roadClearance";
 import { isSteps } from "../render/mainland/steps";
 import { createBridgeDecks } from "../render/roadBridges";
@@ -23,9 +23,9 @@ const HIGH = 2.5;
 const CELL = 4;
 const SAMPLE = 0.6;
 
-type Road = { id: string; s: number; x: number; y: number; z: number; tx: number; tz: number; half: number; bank: number };
+type Road = { id: string; s: number; x: number; y: number; z: number; tx: number; tz: number; half: number; bank: number; grade: number };
 
-function roadIndex(world: World) {
+export function roadIndex(world: World, low = LOW) {
   const grid = new Map<number, Road[]>();
   const key = (i: number, j: number) => (i + 30000) * 60000 + (j + 30000);
   for (const e of world.roads.edges) {
@@ -33,7 +33,11 @@ function roadIndex(world: World) {
     if (e.closed || e.hidden || /highway|ramp|slip|track$/.test(e.kind)) continue;
     const L = e.line;
     for (let i = 0; i < L.count; i += 1) {
-      const r: Road = { id: e.id, s: i * L.step, x: L.xs[i], y: L.ys[i], z: L.zs[i], tx: L.txs[i], tz: L.tzs[i], half: e.style.half, bank: e.bank ? e.bank[i] : 0 };
+      // Rise per metre along the road here (the surface between samples, not the nearest sample's level: steep climbs).
+      const i0 = Math.max(0, i - 1);
+      const i1 = Math.min(L.count - 1, i + 1);
+      const grade = i1 > i0 ? (L.ys[i1] - L.ys[i0]) / ((i1 - i0) * L.step) : 0;
+      const r: Road = { id: e.id, s: i * L.step, x: L.xs[i], y: L.ys[i], z: L.zs[i], tx: L.txs[i], tz: L.tzs[i], half: e.style.half, bank: e.bank ? e.bank[i] : 0, grade };
       const k = key(Math.floor(r.x / CELL), Math.floor(r.z / CELL));
       const list = grid.get(k);
       if (list) list.push(r);
@@ -63,8 +67,8 @@ function roadIndex(world: World) {
           if (Math.abs(lon) > 1.1) continue;
           const lat = dx * -r.tz + dz * r.tx;
           if (Math.abs(lat) > r.half - INSET) continue;
-          const dy = y - (r.y + r.bank * lat);
-          if (dy > LOW && dy < HIGH) return { r, dy };
+          const dy = y - (r.y + r.grade * lon + r.bank * lat);
+          if (dy > low && dy < HIGH) return { r, dy };
         }
       }
     return null;
@@ -82,9 +86,15 @@ function roadIndex(world: World) {
   return { hit, touches };
 }
 
-export async function auditWorld(filter = ""): Promise<{ hits: AuditHit[]; failed: string[]; kits: number }> {
+/**
+ * `filter`: kit ids containing it (string) or matching it (RegExp); "" = every
+ * kit plus the generic bridge decks and route furniture. `decks`: also the
+ * generic bridge decks when filtering; `low`: lowest height (m) over the
+ * tarmac that counts (default 0.15; bridges.test.ts uses 0.05: no step at a deck joint).
+ */
+export async function auditWorld(filter: string | RegExp = "", opts: { decks?: boolean; low?: number } = {}): Promise<{ hits: AuditHit[]; failed: string[]; kits: number }> {
   const world = getWorld();
-  const index = roadIndex(world);
+  const index = roadIndex(world, opts.low);
   const raw = new Map<string, AuditHit>();
   const a = new THREE.Vector3();
   const b = new THREE.Vector3();
@@ -149,7 +159,7 @@ export async function auditWorld(filter = ""): Promise<{ hits: AuditHit[]; faile
   const scatter = createMainlandScatter(world, TREE_SHAPE);
   const roadDistance = roadDistanceOf(world);
   let seed = 1;
-  const kits = mainlandKitFactories(world).filter((k) => k.id.includes(filter));
+  const kits = mainlandKitFactories(world).filter((k) => (typeof filter === "string" ? k.id.includes(filter) : filter.test(k.id)));
   const hidden = new Set<string>();
   for (const f of kits) {
     try {
@@ -173,17 +183,13 @@ export async function auditWorld(filter = ""): Promise<{ hits: AuditHit[]; faile
     }
     await new Promise((r) => setTimeout(r));
   }
-  if (!filter) {
+  if (!filter || opts.decks) {
     const decks = createBridgeDecks(world);
     for (const d of [...decks.children]) if (hidden.has(d.name)) decks.remove(d);
-    inspect("bridge-decks", decks);
-    for (const r of world.routes) {
-      const k = mainlandRouteFurniture(world, r.id, { heightAt: scatter.surface, roadDistance, seed: 1 });
-      if (k) {
-        inspect(`furniture:${r.id}`, k.object);
-        k.dispose();
-      }
-    }
+    // Decks hidden by a kit that wasn't built here (filtered out) aren't drawn either.
+    if (filter) for (const k of mainlandKitFactories(world)) for (const h of k.hides ?? []) decks.getObjectByName(h)?.removeFromParent();
+    for (const d of decks.children) inspect(`bridge-decks:${d.name}`, d);
   }
+  // Segment furniture (countdown boards) is in the kit list (mainlandKits.ts `segmentFurnitureKits`).
   return { hits: [...raw.values()].filter((h) => h.points > 2).sort((p, q) => q.points - p.points), failed, kits: kits.length };
 }

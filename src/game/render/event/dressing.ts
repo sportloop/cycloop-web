@@ -1,16 +1,20 @@
 import * as THREE from "three";
+import type { Route } from "../../core/route";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import { createRng, wrap } from "../../core/math";
 import { ROAD_WIDTH, WORLD_SEED, type World } from "../../world/island";
 import { landAt } from "../../world/landscape";
+import { bridgeDeckAt } from "../../world/bridgeDeck";
 import { isOnOtherRoad } from "../../world/traffic";
-import { createAdSurface } from "../ads";
+import { createAdSurface, releaseAdSlots } from "../ads";
 import { billboardFootprint, createBillboardPair, type BillboardMode } from "../ads/billboard";
 import type { FrameContext, WorldSystem } from "../systems";
 import { villageFootprints } from "../structures";
 import { createRoadWritingAtlas } from "../textures";
 import { toonMaterial, toonVertexColors } from "../toon";
 import { BARRIER_LATERAL, type EventLayout } from "./layout";
+import { walkableOf } from "../walkable";
+import { SegmentIndex, layoutBarriers, nearGateLeg, type BarrierRun, type Gate } from "./plan";
 import { addWavePatch, clean, paint, withWave } from "./shared";
 
 /**
@@ -40,8 +44,9 @@ const vy = new THREE.Vector3(0, 1, 0);
 const vz = new THREE.Vector3();
 
 /** Matrix with local X along `ax`, local Z along `az`, origin at (x,y,z). */
-function frame(x: number, y: number, z: number, axx: number, axz: number, azx: number, azz: number) {
-  vx.set(axx, 0, axz);
+function frame(x: number, y: number, z: number, axx: number, axz: number, azx: number, azz: number, slope = 0) {
+  // (A slope shears local X up the ground: posts stay vertical, both feet on the surface.)
+  vx.set(axx, slope, axz);
   vz.set(azx, 0, azz);
   basis.makeBasis(vx, vy, vz);
   basis.setPosition(x, y, z);
@@ -89,7 +94,15 @@ function sphereOf(g: THREE.BufferGeometry) {
   return g.boundingSphere!;
 }
 
-export function createDressingSystem(world: World, layout: EventLayout): WorldSystem {
+export type DressingOptions = {
+  /** Barrier runs already laid out (event/plan.ts `siteBarriers`); else laid out here, clear of `gates`. */
+  runs?: BarrierRun[];
+  gates?: Gate[];
+  /** Extra test for props beside the road (world-space clashes with other sites). */
+  clear?: (x: number, z: number) => boolean;
+};
+
+export function createDressingSystem(world: World, layout: EventLayout, opts: DressingOptions = {}): WorldSystem {
   const route = layout.route;
   const pre = layout.idPrefix;
   const L = route.length;
@@ -102,6 +115,14 @@ export function createDressingSystem(world: World, layout: EventLayout): WorldSy
   const m4 = new THREE.Matrix4();
   const rng = createRng(WORLD_SEED + 4242);
   const nearArch = (d: number, r: number) => layout.arches.some((a) => Math.abs(wrap(d - a + L / 2, L) - L / 2) < r);
+  // Feet on the walkable surface (render/walkable.ts): pavement, road or drawn ground; a deck's footway on a bridge.
+  const W = walkableOf(world);
+  const footY = (r: Route, x: number, z: number, d: number) => {
+    const deck = bridgeDeckAt(world, r.id, d);
+    return deck?.footway ? r.sample(d).y + deck.footway.top : W.topAt(x, z);
+  };
+  let slot = 0;
+  const ownTextures: THREE.Texture[] = [];
 
   const addMesh = (geos: THREE.BufferGeometry[], material: THREE.Material, name: string, shadow = true) => {
     if (!geos.length) return;
@@ -139,13 +160,18 @@ export function createDressingSystem(world: World, layout: EventLayout): WorldSy
   };
 
   // --- Barriers with ad boards ------------------------------------------------
-  for (const run of layout.barriers) {
+  // Units laid out in world space along the road-edge offset curve and clipped
+  // (event/plan.ts `layoutBarriers`): none on tarmac, across a gantry or another run.
+  const runs = opts.runs ?? layoutBarriers(world, layout, opts.gates ?? [], new SegmentIndex());
+  const runsByArea = new Map<string, BarrierRun[]>();
+  for (const r of runs) runsByArea.set(r.area, [...(runsByArea.get(r.area) ?? []), r]);
+  for (const [area, list] of runsByArea) {
     const frames: THREE.BufferGeometry[] = [];
     const cloth: THREE.BufferGeometry[] = [];
-    for (const side of [-1, 1] as const) {
+    for (const run of list) {
+      const side = run.side;
       let unitIdx = 0;
       let board: { pos: number[]; uv: number[]; idx: number[] } = { pos: [], uv: [], idx: [] };
-      let slot = 0;
       const flush = () => {
         if (!board.pos.length) return;
         const g = new THREE.BufferGeometry();
@@ -154,33 +180,27 @@ export function createDressingSystem(world: World, layout: EventLayout): WorldSy
         g.setIndex(board.idx);
         g.userData.ribbon = true;
         slot += 1;
-        const ad = createAdSurface(
-          { id: `${pre}${run.area}-barrier-${side < 0 ? "left" : "right"}-${String(slot).padStart(2, "0")}`, format: "barrier", width: UNIT, area: run.area },
-          { geometry: g }
-        );
+        const ad = createAdSurface({ id: `${pre}${area}-barrier-${side < 0 ? "left" : "right"}-${String(slot).padStart(2, "0")}`, format: "barrier", width: UNIT, area }, { geometry: g });
         root.add(ad);
         built.push({ mesh: ad, center: g.boundingSphere!.center.clone(), radius: g.boundingSphere!.radius });
         board = { pos: [], uv: [], idx: [] };
       };
-      for (let d = run.from; d < run.to; d += UNIT + 0.05) {
-        const dc = wrap(d + UNIT / 2, L);
-        if (nearArch(dc, 2.2)) {
-          flush();
-          continue;
-        }
-        const s = route.sample(dc);
-        const rx = -s.tz;
-        const rz = s.tx;
-        const lateral = BARRIER_LATERAL + route.halfWidthAt(dc) - 4;
-        const x = s.x + rx * lateral * side;
-        const z = s.z + rz * lateral * side;
-        const y = s.y - 0.24;
-        // local X = -side * tangent, local Z = -side * right (towards the road)
-        m4.copy(frame(x, y, z, -side * s.tx, -side * s.tz, -side * rx, -side * rz));
+      for (const u of run.units) {
+        if (u.gap) flush();
+        const dx = (u.bx - u.ax) / UNIT;
+        const dz = (u.bz - u.az) / UNIT;
+        // local X = -side * along, local Z = towards the road (-side * right of the unit's direction).
+        // Each foot (±(UNIT/2 − 0.2) along local X) on the surface under it.
+        const mx = (u.ax + u.bx) / 2;
+        const mz = (u.az + u.bz) / 2;
+        const fo = UNIT / 2 - 0.2;
+        const yA = footY(run.route, mx - side * dx * fo, mz - side * dz * fo, u.d);
+        const yB = footY(run.route, mx + side * dx * fo, mz + side * dz * fo, u.d);
+        m4.copy(frame(mx, (yA + yB) / 2, mz, -side * dx, -side * dz, -side * -dz, -side * dx, (yA - yB) / (2 * fo)));
         frames.push(barrierGeometry().clone().applyMatrix4(m4));
         // Ad board quad on the road side of this unit.
         const base = board.pos.length / 3;
-        for (const [lx, ly, u, v] of [
+        for (const [lx, ly, uu, v] of [
           [-UNIT / 2 + 0.07, 0.27, 0, 0],
           [UNIT / 2 - 0.07, 0.27, 1, 0],
           [-UNIT / 2 + 0.07, 0.89, 0, 1],
@@ -188,7 +208,7 @@ export function createDressingSystem(world: World, layout: EventLayout): WorldSy
         ]) {
           const p = new THREE.Vector3(lx, ly, 0.03).applyMatrix4(m4);
           board.pos.push(p.x, p.y, p.z);
-          board.uv.push(u, v);
+          board.uv.push(uu, v);
         }
         board.idx.push(base, base + 1, base + 2, base + 1, base + 3, base + 2);
         unitIdx += 1;
@@ -202,9 +222,10 @@ export function createDressingSystem(world: World, layout: EventLayout): WorldSy
       }
       flush();
     }
-    addMesh(frames, staticMat, `${run.area}-barriers`, false);
-    addMesh(cloth, clothMat, `${run.area}-barrier-flags`, false);
-
+    addMesh(frames, staticMat, `${area}-barriers`, false);
+    addMesh(cloth, clothMat, `${area}-barrier-flags`, false);
+  }
+  for (const run of layout.barriers) {
     // Tall vertical sponsor flags behind the crowd near the line.
     const line = run.to - 30;
     let f = 0;
@@ -213,11 +234,17 @@ export function createDressingSystem(world: World, layout: EventLayout): WorldSy
         const d = wrap(line + off + side * 4, L);
         if (nearArch(d, 3)) continue;
         const s = route.sample(d);
-        const lat = BARRIER_LATERAL + route.halfWidthAt(d) - 4 + 4.2;
+        let lat = BARRIER_LATERAL + route.halfWidthAt(d) - 4 + 4.2;
+        // On a bridge: at the back of its footway, else none (no ground beside a deck).
+        const deck = bridgeDeckAt(world, route.id, d);
+        if (deck && !deck.footway) continue;
+        if (deck?.footway) lat = deck.footway.outer - 0.45;
         const x = s.x - s.tz * lat * side;
         const z = s.z + s.tx * lat * side;
         if (isOnOtherRoad(x, z, 2, route.id)) continue;
-        const y = Math.max(world.heightAt(x, z), s.y - 0.5);
+        if (opts.gates && nearGateLeg(opts.gates, x, z, 2)) continue;
+        if (opts.clear && !opts.clear(x, z)) continue;
+        const y = deck?.footway ? s.y + deck.footway.top : W.floorAt(x, z, 0.1);
         f += 1;
         const pole = new THREE.Mesh(
           mergeGeometries([cyl(0.05, 4.4, 6, "#e5e7eb", 0, 2.1, 0), box(0.06, 0.06, 0.95, "#e5e7eb", 0, 4.25, 0.45)], false)!,
@@ -254,7 +281,7 @@ export function createDressingSystem(world: World, layout: EventLayout): WorldSy
       for (const side of [-1, 1]) {
         const x = s.x + rx * half * side;
         const z = s.z + rz * half * side;
-        const gy = Math.max(world.heightAt(x, z), s.y - 0.6);
+        const gy = W.topAt(x, z);
         const top = s.y + 6.2;
         const h = top - gy + 0.4;
         statics.push(cyl(0.07, h, 6, "#f1f5f9", x, gy - 0.4 + h / 2, z));
@@ -301,6 +328,8 @@ export function createDressingSystem(world: World, layout: EventLayout): WorldSy
   const houses = layout.billboards.length ? villageFootprints(world) : [];
   layout.billboards.forEach((b, i) => {
     const d = wrap(b.d, L);
+    // Not beside a bridge deck (the "ground" there is the water below).
+    if (bridgeDeckAt(world, route.id, d)) return;
     const s = route.sample(d);
     // Unit vector from the verge towards the road on this side.
     const rx = s.tz * b.side;
@@ -337,7 +366,7 @@ export function createDressingSystem(world: World, layout: EventLayout): WorldSy
       id: `${pre}approach-billboard-${String(i + 1).padStart(2, "0")}`,
       area: "village",
       mode,
-      heightAt: world.heightAt,
+      heightAt: (x, z) => W.floorAt(x, z, 0.1),
     });
     root.add(holder);
     built.push({ mesh: holder, center: holder.position.clone(), radius: 9 });
@@ -347,6 +376,7 @@ export function createDressingSystem(world: World, layout: EventLayout): WorldSy
   if (layout.roadWriting.to > layout.roadWriting.from && typeof document !== "undefined") {
     const phrases = ["ALLEZ!", "ANA ♥", "GO YUI GO", "KOFI!!", "VAMOS MARÍA", "HUP LARS", "ALLEZ TOM", "SUGOI!"];
     const atlas = createRoadWritingAtlas(phrases);
+    ownTextures.push(atlas.texture);
     const pos: number[] = [];
     const uv: number[] = [];
     const idx: number[] = [];
@@ -401,6 +431,19 @@ export function createDressingSystem(world: World, layout: EventLayout): WorldSy
     update(ctx: FrameContext) {
       const cam = ctx.cameraPosition;
       for (const b of built) b.mesh.visible = cam.distanceTo(b.center) - b.radius < CULL;
+    },
+    /** Free everything built here (all of it is this system's own) and drop its ad slots. */
+    dispose() {
+      root.removeFromParent();
+      releaseAdSlots(root);
+      const mats = new Set<THREE.Material>();
+      root.traverse((o) => {
+        if (!(o instanceof THREE.Mesh)) return;
+        o.geometry.dispose();
+        for (const m of Array.isArray(o.material) ? o.material : [o.material]) mats.add(m);
+      });
+      for (const m of mats) m.dispose();
+      for (const t of ownTextures) t.dispose();
     },
   };
 }

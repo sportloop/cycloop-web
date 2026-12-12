@@ -10,6 +10,7 @@ import { castleClimbSteps, marketTownSteps, type KitLamp } from "./mainland/cast
 import { buildHotSprings, lavaFieldSteps, buildRailTrack, buildRailTunnelPortal, railwayViaductSteps, buildVineyardTerraces, buildWindFarm, buildWinery } from "./mainland/foothills";
 import { airfieldSteps, buildLevelCrossing, buildStadium, buildStradeDressing, type VillageStyle } from "./mainland/plateau";
 import { villageSteps } from "./mainland/plateau/village";
+import { expectWalkable } from "./walkable";
 import { buildBridge, buildWatermill, buildWeir, planTowpath, riverSteps, towpathSteps } from "./mainland/river";
 import { buildSegmentFurniture, signageSteps } from "./mainland/signage";
 import { causewayKit } from "./mainland/causeway";
@@ -27,7 +28,8 @@ import { mainlandSignagePlan, mainlandSignagePlanSteps } from "./workers/signage
 import { streamWorkers } from "./workers/pool";
 import type { KitBuild, SiteContext } from "./mainland/types";
 import { bridgeName } from "./roadBridges";
-import { roadDistanceOf, trimmed } from "./roadClearance";
+import { guarded, roadDistanceOf, trimmed } from "./roadClearance";
+import { uniqueSegments } from "./event/plan";
 
 /**
  * Every mainland feature kit, placed from the world's site descriptors
@@ -233,6 +235,7 @@ export function mainlandKitFactories(world: World): MainlandKitFactory[] {
           waterLevel: c.waterLevel,
           rise: 0,
           surface: false,
+          centreline: edgePath(world, c.edge, 0, Infinity, 1),
         }),
     });
   }
@@ -303,6 +306,7 @@ export function mainlandKitFactories(world: World): MainlandKitFactory[] {
     const off = 4 + 1.4 + 2.6 + 22 + 2;
     const sideSign = rx * 1 + rz * 0.4 > 0 ? 1 : -1;
     const centre = { x: town.centre.x + rx * off * sideSign + valleyAt.tx * 26, z: town.centre.z + rz * off * sideSign + valleyAt.tz * 26 };
+    expectWalkable({ id: "market-town", x0: centre.x - 190, x1: centre.x + 190, z0: centre.z - 190, z1: centre.z + 190 });
     add({
       id: "market-town",
       at: centre,
@@ -495,6 +499,8 @@ export function mainlandKitFactories(world: World): MainlandKitFactory[] {
           piazzaSide = side > 0 ? -1 : 1;
         }
       }
+      // Its pavements are the walkable surface there (render/walkable.ts): placers nearby wait for the kit.
+      expectWalkable({ id: `village:${v.name}`, x0: v.centre.x - 240, x1: v.centre.x + 240, z0: v.centre.z - 240, z1: v.centre.z + 240 });
       add({
         id: `village:${v.name}`,
         at: v.centre,
@@ -552,12 +558,15 @@ export function mainlandKitFactories(world: World): MainlandKitFactory[] {
       at: st.centre,
       reach: 130,
       view: 3400,
-      build: (ctx) => buildStadium(ctx, { centre: st.centre, heading: st.heading, entranceFrom: { x: crit.x, z: crit.z }, tunnels: velodrome().tunnels.map((t) => ({ x: t.x, z: t.z })), crowd: 0.22, name: "Port Cadence" }),
+      build: (ctx) => buildStadium(ctx, { centre: st.centre, heading: st.heading, entranceFrom: { x: crit.x, z: crit.z }, tunnels: velodrome().tunnels.map((t) => ({ x: t.x, z: t.z })), crowd: 0.22, name: "Port Cadence", roadY: (x, z) => roadSurfaceY(world, x, z) }),
     });
   }
 
   // --- Field dressing on the real fields + the lavender distillery (render/mainland/gaps) ---
   for (const k of gapsFieldKits(world)) add(k);
+
+  // --- Countdown boards / banners for every mainland segment (both directions) ----
+  for (const k of segmentFurnitureKits(world)) add(k);
 
   // --- Signage (mainland + the crossings from the island) ----------------------------
   add({
@@ -604,6 +613,11 @@ export function mainlandKitFactories(world: World): MainlandKitFactory[] {
       const build = k.build;
       k.build = (ctx) => trimmed(world, build(ctx));
     }
+  // Last guard for every kit: nothing instanced stands on a carriageway.
+  for (const k of kits) {
+    const build = k.build;
+    k.build = (ctx) => guarded(world, build(ctx));
+  }
   return kits;
 }
 
@@ -612,23 +626,40 @@ export function mainlandKitFactories(world: World): MainlandKitFactory[] {
 // ---------------------------------------------------------------------------
 
 /**
- * Countdown boards, banners and flags for a route's segments that finish on
- * the mainland (the island's segments have their own props), or null.
+ * Countdown boards, banners and flags for every segment that finishes on the
+ * mainland (the island's segments have their own props), as world props:
+ * one kit per physical segment (event/plan.ts `uniqueSegments`), whichever
+ * route or direction is ridden — the boards of the other direction just face
+ * the other way. Each kit covers the last ~1.1 km to the line.
  */
-export function mainlandRouteFurniture(world: World, routeId: string, ctx: SiteContext): KitBuild | null {
-  if (!world.hasRoute?.(routeId)) return null;
-  const route = world.routeById(routeId);
+export function segmentFurnitureKits(world: World): MainlandKitFactory[] {
   const island = WORLD_SIZE / 2 + 50;
-  const segments = route.segments.filter((sg) => {
-    const i = Math.min(route.count - 1, Math.max(0, Math.round(sg.end / route.step)));
-    return Math.abs(route.xs[i]) > island || Math.abs(route.zs[i]) > island;
-  });
-  if (!segments.length) return null;
-  const path: P3[] = [];
-  for (let i = 0; i < route.count; i += 2) path.push({ x: route.xs[i], y: route.elevations[i], z: route.zs[i] });
-  const last = route.count - 1;
-  if ((route.count - 1) % 2) path.push({ x: route.xs[last], y: route.elevations[last], z: route.zs[last] });
-  return buildSegmentFurniture(ctx, { path, segments, half: 4 });
+  const out: MainlandKitFactory[] = [];
+  const seen = new Map<string, number>();
+  for (const { route, seg, ex, ez } of uniqueSegments(world)) {
+    if (Math.abs(ex) <= island && Math.abs(ez) <= island) continue;
+    const L = route.length;
+    // The run-in (1 km board) to a little past the line, in this route's distance.
+    const from = seg.end - 1100;
+    const to = seg.end + 120;
+    const path: P3[] = [];
+    for (let d = from; d <= to; d += route.step * 2) {
+      const s = route.sample(((d % L) + L) % L);
+      path.push({ x: s.x, y: s.y, z: s.z });
+    }
+    const local: SegmentDefinition = { ...seg, start: Math.max(0, seg.start - from), end: seg.end - from };
+    const n = seen.get(seg.id) ?? 0;
+    seen.set(seg.id, n + 1);
+    const c = centroid(path);
+    out.push({
+      id: `segment-furniture:${seg.id}${n ? `~${n + 1}` : ""}`,
+      at: c,
+      reach: extent(path, c),
+      view: 900,
+      build: (ctx) => buildSegmentFurniture(ctx, { path, segments: [local], half: 4 }),
+    });
+  }
+  return out;
 }
 
 // ---------------------------------------------------------------------------
@@ -636,3 +667,18 @@ export function mainlandRouteFurniture(world: World, routeId: string, ctx: SiteC
 // ---------------------------------------------------------------------------
 
 export { mainlandSignagePlan };
+
+/** Lowest drawn road surface (m) over a point, interpolated along the edge; null off the roads (and off the velodrome's own track). */
+function roadSurfaceY(world: World, x: number, z: number) {
+  let y: number | null = null;
+  for (const r of world.traffic.roadsNear(x, z, 0)) {
+    const e = world.roads.edge(r.id);
+    if (!e || /track$/.test(e.kind)) continue;
+    const L = e.line;
+    const f = Math.min(L.count - 1, Math.max(0, r.s / L.step));
+    const i = Math.min(L.count - 2, Math.floor(f));
+    const v = L.ys[i] + (L.ys[i + 1] - L.ys[i]) * (f - i);
+    y = y === null ? v : Math.min(y, v);
+  }
+  return y;
+}

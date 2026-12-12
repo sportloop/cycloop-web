@@ -6,23 +6,28 @@ import { KitBaker, kitLod, meshStats, type KitLamp } from "../castle/common";
 import { cobbleRoadMaterial } from "../castle/cobble";
 import { roadBike } from "../castle/furniture";
 import { carGeometry } from "../plateau/vehicles";
-import { Sink, canvasTexture, fitFont, nightFactor, nightPool, tickPlateau, trs } from "../plateau/common";
+import { carFootprint, Parking } from "../../props/parking";
+import { Sink, canvasTexture, fitFont, nightFactor, tickPlateau, trs } from "../plateau/common";
 import type { KitSteps } from "../steps";
 import type { KitBuild, SiteContext } from "../types";
 import { buildCrowd, type Fan } from "./crowd";
 import { lampRecord } from "./landmarks";
 import { Mesher, shade, type V } from "./mesher";
 import { cityPlanSteps, type CityRoad } from "./plan";
+import { cityWaterSD } from "../../../world/cadenceLayout";
 
 /**
  * Port Cadence crit dressing — a technical night-crit street circuit:
- * sponsor barriers both sides the whole lap (gaps where other roads join),
- * hay bales on the outside of every corner, the cobbled pavé stretch on the
- * east street (a cobble overlay on the asphalt), the finish line + gantry
- * with banner and clock, festoon lights strung across the finish straight,
- * the paddock (team buses, gazebos, team cars, bikes on stands) and the
- * podium, and ~2k fans along the barriers (deepest at the finish and the
- * corners). Night: bulbs, gantry lights and floodlights over the finish.
+ * sponsor barriers both sides the whole lap (gaps where other roads join,
+ * none on the bridges: their parapets do), hay bales on the outside of the
+ * real corners, the Cathedral climb's brick setts (a tinted cobble overlay
+ * on the asphalt), the finish line + gantry with banner and clock on the
+ * harbour quay, two grandstands facing the line, festoon lights strung down
+ * the finish straight, the paddock (two rows of team buses, gazebos, team
+ * cars, bikes on stands) on the south quay, the podium on the quay apron
+ * past the line, and fans along the barriers (deepest at the finish, the
+ * climb and the corners) and on the stands. Night: bulbs, gantry lights,
+ * floodlights over the finish and pools of light draped on the road.
  */
 
 export type CritSpec = {
@@ -33,8 +38,10 @@ export type CritSpec = {
   /** Polygon corners [x, z, r]. */
   corners: [number, number, number][];
   finish: { x: number; z: number };
-  /** Cobbled stretches: end points (world XZ) on the crit. */
+  /** Cobbled (brick) stretches: end points (world XZ) on the crit. */
   cobbles: [[number, number], [number, number]][];
+  /** Overlay tint for the cobbles (brick red for the climb). */
+  cobbleTint?: string;
   name: string;
 };
 
@@ -128,6 +135,10 @@ export function* critSteps(ctx: SiteContext, spec: CritSpec): KitSteps<CritBuild
   const half = road.half;
   const rng = createRng(spec.seed + 17);
   const H = ctx.heightAt;
+  /** Where things stand: the city's hardscape top (plan.hard; render/walkable.ts), else the ground. */
+  const stand = (x: number, z: number) => plan.hard.walkTop(x, z) ?? plan.surfaceAt(x, z) ?? H(x, z);
+  /** Footprint (radius r) clear of every carriageway (the crit's own and any other)? */
+  const offRoads = (x: number, z: number, r: number) => plan.hard.kerbDistance(x, z) >= r;
   const baker = new KitBaker(1200, 1200);
   const lamps: KitLamp[] = [];
   const floodlights: { x: number; y: number; z: number }[] = [];
@@ -147,12 +158,25 @@ export function* critSteps(ctx: SiteContext, spec: CritSpec): KitSteps<CritBuild
   const finishS = line.project(spec.finish.x, spec.finish.z).s;
   const nearFinish = (s: number, d: number) => Math.abs(wrapD(s - finishS, L)) < d;
   const mouth = (f: Frame, side: number) => {
-    for (const o of [half + 1.5, half + 3, half + 5]) {
+    for (const o of [half + 0.6, half + 1.5, half + 3, half + 5]) {
       const [x, z] = off(f, o * side);
-      if (plan.isRoad(x, z) && line.project(x, z).d > half + 0.9) return true;
+      if (!offRoads(x, z, 0.25)) return true;
     }
     return false;
   };
+
+  /** Over water or off a raised deck (bridges, quay edges): no barriers, bales or fans. */
+  const offDeck = (f: Frame, o: number) => {
+    const [x, z] = off(f, o);
+    return cityWaterSD(x, z) < 1 || f.y - H(x, z) > 1.2;
+  };
+  // Brick climb s-ranges (more fans there).
+  const climbs = spec.cobbles.map(([pa, pb]) => {
+    const sa = line.project(pa[0], pa[1]).s;
+    const sb = line.project(pb[0], pb[1]).s;
+    return [Math.min(sa, sb), Math.max(sa, sb)] as const;
+  });
+  const onClimb = (s: number) => climbs.some(([a, b]) => s >= a && s <= b);
 
   // --- Barriers: 2.5 m panels on both sides at half + 0.6.
   const bar = new Mesher();
@@ -162,13 +186,14 @@ export function* critSteps(ctx: SiteContext, spec: CritSpec): KitSteps<CritBuild
     const a = line.at(s);
     const b = line.at(s + STEP - 0.12);
     for (const side of [1, -1]) {
-      if (cornerAt(s, side) || mouth(a, side) || mouth(b, side)) continue;
+      if (cornerAt(s, side) || mouth(a, side) || mouth(b, side) || offDeck(a, (half + 0.6) * side) || offDeck(b, (half + 0.6) * side)) continue;
       if (nearFinish(s, 7) && side === 1) continue; // gantry leg gap
       const o = (half + 0.6) * side;
       const pa = off(a, o);
       const pb = off(b, o);
-      const ya = a.y + 0.06;
-      const yb = b.y + 0.06;
+      // Each end on the pavement under it (feet plates flat on it, the panel spanning between).
+      const ya = stand(pa[0], pa[1]);
+      const yb = stand(pb[0], pb[1]);
       const col = SPONSORS[Math.floor(k / 6 + (side > 0 ? 3 : 0)) % SPONSORS.length];
       const front = (p0: [number, number], p1: [number, number], y0: number, y1: number, h0: number, h1: number, c: string | [number, number, number]) => {
         // Face towards the road and away (two quads).
@@ -184,13 +209,13 @@ export function* critSteps(ctx: SiteContext, spec: CritSpec): KitSteps<CritBuild
           bar.quad(q1, q0, q3, q2, shade(typeof c === "string" ? c : "#888888", 0.85));
         }
       };
-      front(pa, pb, ya, yb, 0.18, 0.86, col);
-      front(pa, pb, ya, yb, 0.86, 1.08, "#f4f1ea");
-      // Feet (flat plates across the barrier line).
+      front(pa, pb, ya, yb, 0.12, 0.8, col);
+      front(pa, pb, ya, yb, 0.8, 1.02, "#f4f1ea");
+      // Feet (flat plates across the barrier line), each on the surface under it.
       for (const p of [pa, pb]) {
         const fx = -a.tz * 0.35;
         const fz = a.tx * 0.35;
-        const y = (ya + yb) / 2 + 0.05;
+        const y = Math.max(stand(p[0] + fx, p[1] + fz), stand(p[0] - fx, p[1] - fz)) + 0.012;
         bar.quad([p[0] + fx - a.tx * 0.07, y, p[1] + fz - a.tz * 0.07], [p[0] + fx + a.tx * 0.07, y, p[1] + fz + a.tz * 0.07], [p[0] - fx + a.tx * 0.07, y, p[1] - fz + a.tz * 0.07], [p[0] - fx - a.tx * 0.07, y, p[1] - fz - a.tz * 0.07], "#8d939a");
       }
     }
@@ -204,14 +229,19 @@ export function* critSteps(ctx: SiteContext, spec: CritSpec): KitSteps<CritBuild
     for (let s = c.s - 20; s <= c.s + 20; s += 1.35) {
       const f = line.at(s);
       const [x, z] = off(f, (half + 1.0) * c.side);
-      if (plan.isRoad(x, z) && line.project(x, z).d > half + 0.8) continue;
+      // Clear of every carriageway by the bale's footprint (a side street's mouth), on the pavement's top.
+      if (!offRoads(x, z, 0.75)) continue;
+      if (offDeck(f, (half + 1.0) * c.side)) continue;
+      // The bale's lowest corner on the surface (it sits level; nothing floats).
+      let by = Infinity;
+      for (const [u, v] of [[0.6, 0.42], [-0.6, 0.42], [0.6, -0.42], [-0.6, -0.42], [0, 0]]) by = Math.min(by, stand(x + f.tx * u - f.tz * v, z + f.tz * u + f.tx * v));
       const yaw = Math.atan2(f.tx, f.tz);
       const wrapped = Math.floor((s - c.s) / 4) % 2 === 0;
       for (let lvl = 0; lvl < 2; lvl++) {
         const m = new Mesher();
         const colour = wrapped && lvl === 1 ? (Math.floor(s) % 2 ? "#e2483d" : "#f4f1ea") : lvl ? "#e8cf7a" : "#d9bb5c";
         m.box(-0.6, 0.6, 0, 0.62, -0.42, 0.42, colour, 0b110111, lvl ? "#efd98a" : undefined);
-        hay.pos.push(...transformed(m, trs(x, f.y + 0.06 + lvl * 0.62, z, yaw + (rng() - 0.5) * 0.06)));
+        hay.pos.push(...transformed(m, trs(x, by - 0.02 + lvl * 0.62, z, yaw + (rng() - 0.5) * 0.06)));
         hay.nor.push(...m.nor);
         hay.col.push(...m.col);
       }
@@ -221,7 +251,14 @@ export function* critSteps(ctx: SiteContext, spec: CritSpec): KitSteps<CritBuild
   yield;
 
   // --- Cobbled pavé stretch(es): textured overlay on the carriageway.
-  const cobbleMat = cobbleRoadMaterial({ style: "road", tint: "#f2ede4" });
+  // Just over the asphalt (drawn ~0.067 m over the centreline) and pulled forward in depth, so the setts win without floating.
+  const cobbleBase = cobbleRoadMaterial({ style: "road", tint: spec.cobbleTint ?? "#f2ede4" });
+  const cobbleMat = cobbleBase.clone();
+  // userData holds shader patches (functions): clone() would JSON-copy them away.
+  cobbleMat.userData = cobbleBase.userData;
+  cobbleMat.polygonOffsetFactor = -4;
+  cobbleMat.polygonOffsetUnits = -4;
+  own.push(cobbleMat);
   for (const [pa, pb] of spec.cobbles) {
     const sa = line.project(pa[0], pa[1]).s;
     const sb = line.project(pb[0], pb[1]).s;
@@ -232,17 +269,35 @@ export function* critSteps(ctx: SiteContext, spec: CritSpec): KitSteps<CritBuild
     const idx: number[] = [];
     const n = Math.ceil((s1 - s0) / 2);
     const w = half - 0.15;
+    // Other roads joining here (the setts stop at the junction mouth: the side road's own surface takes over).
+    const others: [number, number, number][] = [];
+    for (const r of spec.roads) {
+      if (r.id === spec.crit) continue;
+      for (let i = 0; i < r.xs.length; i++) {
+        if (Math.min(Math.hypot(r.xs[i] - pa[0], r.zs[i] - pa[1]), Math.hypot(r.xs[i] - pb[0], r.zs[i] - pb[1])) > (s1 - s0) + 40) continue;
+        const pr = line.project(r.xs[i], r.zs[i]);
+        if (pr.d < 40 && pr.s > s0 - 20 && pr.s < s1 + 20) others.push([r.xs[i], r.zs[i], r.half + 1]);
+      }
+    }
+    const inMouth = (x: number, z: number) => others.some(([ox, oz, oh]) => Math.hypot(x - ox, z - oz) < oh + 1.5);
+    const clear: boolean[] = [];
     for (let i = 0; i <= n; i++) {
       const s = s0 + ((s1 - s0) * i) / n;
       const f = line.at(s);
+      let ok = true;
       for (const o of [-w, 0, w]) {
         const [x, z] = off(f, o);
-        pos.push(x, f.y + 0.085, z);
+        pos.push(x, f.y + 0.075, z);
         uv.push(o, s);
+        if (inMouth(x, z)) ok = false;
       }
-      if (i < n) {
+      clear.push(ok);
+    }
+    for (let i = 0; i <= n; i++) {
+      if (i < n && clear[i] && clear[i + 1]) {
         const b = i * 3;
-        idx.push(b, b + 3, b + 1, b + 1, b + 3, b + 4, b + 1, b + 4, b + 2, b + 2, b + 4, b + 5);
+        // Counter-clockwise seen from above (offsets run left → right of travel).
+        idx.push(b, b + 1, b + 3, b + 1, b + 4, b + 3, b + 1, b + 2, b + 4, b + 2, b + 5, b + 4);
       }
     }
     const g = new THREE.BufferGeometry();
@@ -257,7 +312,7 @@ export function* critSteps(ctx: SiteContext, spec: CritSpec): KitSteps<CritBuild
     mesh.receiveShadow = true;
     mesh.name = "cadence-pave";
     root.add(mesh);
-    // "PAVÉ" warning boards at the start of the stretch.
+    // Warning boards at the foot of the stretch.
     const f = line.at(s0 - 30);
     for (const side of [1, -1]) {
       const [x, z] = off(f, (half + 1.8) * side);
@@ -265,7 +320,8 @@ export function* critSteps(ctx: SiteContext, spec: CritSpec): KitSteps<CritBuild
       m.prism(0, 0, 0, 0.05, 1.6, 5, "#8d939a");
       m.box(-0.5, 0.5, 1.6, 2.4, -0.04, 0.04, "#f6c945", 0b110011);
       m.box(-0.35, 0.35, 1.75, 2.25, 0.04, 0.06, "#1d1b20", 0b010000);
-      baker.geo(m.geometry(trs(x, f.y + 0.1, z, Math.atan2(-f.tx, -f.tz))), undefined, "detail");
+      if (!offRoads(x, z, 0.3)) continue;
+      baker.geo(m.geometry(trs(x, stand(x, z), z, Math.atan2(-f.tx, -f.tz))), undefined, "detail");
     }
   }
   yield;
@@ -353,7 +409,7 @@ export function* critSteps(ctx: SiteContext, spec: CritSpec): KitSteps<CritBuild
     let n = 0;
     for (let s = finishS - 160; s <= finishS + 160; s += 20) {
       const f = line.at(s);
-      if (Math.abs(wrapD(s - finishS, L)) < 8) continue;
+      if (Math.abs(wrapD(s - finishS, L)) < 8 || offDeck(f, half + 2.6) || offDeck(f, -(half + 2.6))) continue;
       const [ax, az] = off(f, half + 2.6);
       const [bx, bz] = off(f, -(half + 2.6));
       const y = f.y + 7.0;
@@ -372,7 +428,7 @@ export function* critSteps(ctx: SiteContext, spec: CritSpec): KitSteps<CritBuild
         [ax, az],
         [bx, bz],
       ])
-        wire.prism(px, f.y + 0.1, pz, 0.08, 7.0, 6, "#2f3a44");
+        wire.prism(px, stand(px, pz) - 0.05, pz, 0.08, 7.05, 6, "#2f3a44");
       if (n % 2 === 0) lamps.push({ id: "cadence-festoon", x: f.x, y: f.y, z: f.z, yaw: 0, head: { x: f.x, y: y - 0.8, z: f.z }, range: 16, intensity: 1.4 });
       n++;
     }
@@ -386,20 +442,22 @@ export function* critSteps(ctx: SiteContext, spec: CritSpec): KitSteps<CritBuild
   {
     const m = new Mesher();
     const cloth = new Mesher();
-    const bx0 = P.x0 + 14;
+    // Two rows of three teams: bus along X, the gazebo + bikes + car on its awning side (−Z).
+    const paddockCars = new Parking({ surface: (px, pz) => H(px, pz) + 0.05, maxFloat: 0.15 });
     for (let i = 0; i < TEAMS.length; i++) {
       const [c0, c1] = TEAMS[i];
-      const x = bx0 + i * 27;
-      const z = P.z1 - 9;
-      const y = H(x, z) + 0.08;
+      const row = Math.floor(i / 3);
+      const x = P.x0 + 22 + (i % 3) * 34;
+      const z = P.z1 - 8 - row * 36;
+      const y = stand(x, z);
       const bus = new Mesher();
       teamBus(bus, c0, c1);
       // Along the street, awning side (+X local → towards the street after the turn).
       baker.geo(bus.geometry(trs(x, y, z, -Math.PI / 2)), undefined, "solid");
       // Gazebo + bikes on stands between the bus and the barriers.
       const gx = x - 3;
-      const gz = P.z0 + 14;
-      const gy = H(gx, gz) + 0.08;
+      const gz = z - 13;
+      const gy = stand(gx, gz);
       const gaz = new Mesher();
       const gc = new Mesher();
       gazebo(gaz, gc, c0, c1);
@@ -412,28 +470,95 @@ export function* critSteps(ctx: SiteContext, spec: CritSpec): KitSteps<CritBuild
         const bike = roadBike(c0, c1);
         baker.geo(bike, trs(gx - 2.1 + b * 1.4, gy, gz + 0.2, Math.PI / 2), "detail");
       }
-      // Team car beside the gazebo.
-      const car = carGeometry("car", c0).clone();
-      const cx = x + 8;
-      const cz = P.z0 + 15;
-      baker.geo(car, trs(cx, H(cx, cz) + 0.05, cz, Math.PI / 2), "detail");
+      // Team car beside the gazebo (placed through render/props/parking.ts: footprint, wheels on the ground).
+      const car = paddockCars.place(carFootprint("car"), x + 8, z - 12, Math.PI / 2, "team car");
+      if (car) baker.geo(carGeometry("car", c0).clone(), trs(car.x, car.y, car.z, Math.PI / 2, car.pitch, car.roll), "detail");
     }
     if (!cloth.isEmpty()) {
       const g = fixNormals(cloth.geometry());
       g.setAttribute("sway", new THREE.Float32BufferAttribute(new Float32Array(g.attributes.position.count * 2), 2));
       baker.geo(g, undefined, "detail", clothMaterial(), false);
     }
-    // Podium (1-2-3) + backdrop on the square's street edge, opposite the gantry.
-    const [px, pz] = off(fin, -(half + 9));
-    const py = H(px, pz) + 0.08;
+    // Podium (1-2-3) + backdrop on the harbour apron just past the line (right of travel, the boats behind).
+    const pf = line.at(finishS + 28);
+    const [px, pz] = off(pf, half + 5.6);
+    const py = stand(px, pz);
     m.box(-1, 1, 0, 1.2, -1, 1, "#f4f1ea", 0b110111, "#f6c945");
     m.box(-3, -1, 0, 0.8, -1, 1, "#f4f1ea", 0b110111, "#c9ccd0");
     m.box(1, 3, 0, 0.55, -1, 1, "#f4f1ea", 0b110111, "#d08a2f");
     m.box(-4.5, 4.5, 0, 4.2, -2.2, -1.9, "#1f2a44", 0b110111);
     for (let i = 0; i < 6; i++) m.box(-4.2 + i * 1.5, -3.2 + i * 1.5, 1.4, 3.8, -1.88, -1.86, SPONSORS[i], 0b010000);
-    baker.geo(m.geometry(trs(px, py, pz, Math.atan2(-fin.tz, fin.tx))), undefined, "solid");
+    // Local +Z faces the road: the backdrop (local −Z) stands on the water side.
+    baker.geo(m.geometry(trs(px, py, pz, Math.atan2(pf.tz, -pf.tx))), undefined, "solid");
     yield;
   }
+
+  // --- Grandstands facing the finish straight (plan.stands): stepped tiers, back wall, a cantilever roof; fans on the tiers.
+  const standFans: Fan[] = [];
+  {
+    const m = new Mesher();
+    const TIERS = 7;
+    for (const st of plan.stands) {
+      // Local frame: +X towards the road (front), Z along the stand.
+      const fx = Math.sin(st.yaw);
+      const fz = Math.cos(st.yaw);
+      // Which way is the road? Face the stand towards the crit.
+      const pr = line.project(st.x, st.z);
+      const rf = line.at(pr.s);
+      const dir = Math.sign((rf.x - st.x) * fx + (rf.z - st.z) * fz) || 1;
+      const yaw = Math.atan2(fx * dir, fz * dir) - Math.PI / 2;
+      // On the pavement / ground under it: the lowest point of its footprint (sunk on the uphill side, never hovering).
+      let y0 = stand(st.x, st.z);
+      for (const [a, b] of [
+        [st.depth / 2, st.len / 2],
+        [st.len / 2, st.depth / 2],
+      ])
+        for (const [sa, sb] of [
+          [1, 1],
+          [1, -1],
+          [-1, 1],
+          [-1, -1],
+        ])
+          y0 = Math.min(y0, stand(st.x + fx * a * sa + fz * b * sb, st.z + fz * a * sa - fx * b * sb));
+      const D = st.depth;
+      const Lh = st.len / 2;
+      const td = D / TIERS;
+      for (let t = 0; t < TIERS; t++) {
+        const x1 = D / 2 - t * td;
+        const x0 = x1 - td;
+        const top = 0.6 + t * 0.55;
+        // Between the side walls (ends flush with the walls' outer faces would z-fight).
+        m.box(x0, x1, 0, top, -Lh + 0.25, Lh - 0.25, t % 2 ? "#c9ccd0" : "#d6d8dc", 0b110111, t % 2 ? "#2f6fd0" : "#3b7be0");
+      }
+      // Back wall + side walls (sponsor colours), roof on posts.
+      const back = -D / 2;
+      const topY = 0.6 + (TIERS - 1) * 0.55;
+      m.box(back - 0.3, back, 0, topY + 3.4, -Lh, Lh, "#1f2a44", 0b111111);
+      for (const sz of [-1, 1]) m.box(back, D / 2, 0, topY + 0.9, sz * Lh - (sz > 0 ? 0.25 : 0), sz * Lh + (sz > 0 ? 0 : 0.25), SPONSORS[(st.z | 0) & 7], 0b111111);
+      for (let z = -Lh + 3; z <= Lh - 3; z += 8.5) m.bar([back + 0.2, 0, z], [back + 0.2, topY + 3.6, z], 0.12, "#8d939a");
+      m.quad([back - 0.3, topY + 3.4, Lh], [D / 2 + 1.2, topY + 2.9, Lh], [D / 2 + 1.2, topY + 2.9, -Lh], [back - 0.3, topY + 3.4, -Lh], "#f4f1ea");
+      m.quad([back - 0.3, topY + 3.25, -Lh], [D / 2 + 1.2, topY + 2.75, -Lh], [D / 2 + 1.2, topY + 2.75, Lh], [back - 0.3, topY + 3.25, Lh], "#c9ccd0");
+      // Fascia board along the roof front.
+      m.box(D / 2 + 1.1, D / 2 + 1.25, topY + 2.2, topY + 2.9, -Lh, Lh, "#e2483d", 0b111111);
+      const M = trs(st.x, y0, st.z, yaw);
+      baker.geo(m.geometry(M), undefined, "solid");
+      m.pos = [];
+      m.nor = [];
+      m.col = [];
+      // Fans on the tiers (world positions through the same matrix).
+      const v = new THREE.Vector3();
+      for (let t = 0; t < TIERS; t++) {
+        const x = D / 2 - t * td - td * 0.5;
+        const top = 0.6 + t * 0.55;
+        for (let z = -Lh + 1; z <= Lh - 1; z += 0.75) {
+          if (rng() > 0.72) continue;
+          v.set(x + (rng() - 0.5) * 0.2, top, z).applyMatrix4(M);
+          standFans.push({ x: v.x, y: v.y, z: v.z, yaw: yaw + Math.PI / 2 + (rng() - 0.5) * 0.4, chunk: 9000 + Math.floor((st.z - z) / 30), energy: 1.2 });
+        }
+      }
+    }
+  }
+  yield;
 
   // --- Fans.
   const fans: Fan[] = [];
@@ -441,11 +566,12 @@ export function* critSteps(ctx: SiteContext, spec: CritSpec): KitSteps<CritBuild
     const f = line.at(s);
     const dF = Math.abs(wrapD(s - finishS, L));
     const atFinish = dF < 130;
+    const climb = onClimb(s);
     for (const side of [1, -1]) {
       const corner = cornerAt(s, side, 6);
-      const rows = dF < 60 ? 2 : atFinish || corner ? 1 : 1;
-      const p = atFinish ? 0.7 : corner ? 0.6 : 0.1;
-      if (mouth(f, side)) continue;
+      const rows = dF < 60 || climb ? 2 : 1;
+      const p = atFinish ? 0.7 : climb ? 0.55 : corner ? 0.6 : 0.1;
+      if (mouth(f, side) || offDeck(f, (half + 2) * side)) continue;
       if (dF < 7) continue;
       for (let r = 0; r < rows; r++) {
         if (rng() > p) continue;
@@ -454,21 +580,51 @@ export function* critSteps(ctx: SiteContext, spec: CritSpec): KitSteps<CritBuild
         const jx = x + (rng() - 0.5) * 0.3 * f.tx;
         const jz = z + (rng() - 0.5) * 0.3 * f.tz;
         // Chunks of ~150 m along the lap (distance culling + local LOD).
-        fans.push({ x: jx, y: Math.max(f.y + 0.14, H(jx, jz) + 0.12), z: jz, yaw: Math.atan2(f.tz * side, -f.tx * side) + (rng() - 0.5) * 0.6, chunk: Math.floor(s / 75), energy: atFinish ? 1.3 : 1 });
+        if (!offRoads(jx, jz, 0.35)) continue;
+        fans.push({ x: jx, y: stand(jx, jz), z: jz, yaw: Math.atan2(f.tz * side, -f.tx * side) + (rng() - 0.5) * 0.6, chunk: Math.floor(s / 75), energy: atFinish ? 1.3 : 1 });
       }
     }
   }
+  fans.push(...standFans);
   const crowd = buildCrowd(fans, rng, { far: 280 });
   for (const m of crowd.meshes) root.add(m);
   yield;
 
   // --- Night: warm pools of light down the whole lap (brighter at the finish), night only.
   const pools = new Sink();
+  // Not over junctions (the side roads' surfaces differ from the crit's).
+  const sidePts: [number, number][] = [];
+  {
+    let x0 = Infinity, x1 = -Infinity, z0 = Infinity, z1 = -Infinity;
+    for (let i = 0; i < road.xs.length; i++) {
+      x0 = Math.min(x0, road.xs[i]);
+      x1 = Math.max(x1, road.xs[i]);
+      z0 = Math.min(z0, road.zs[i]);
+      z1 = Math.max(z1, road.zs[i]);
+    }
+    for (const r of spec.roads) {
+      if (r.id === spec.crit) continue;
+      for (let i = 0; i < r.xs.length; i += 2) {
+        const x = r.xs[i];
+        const z = r.zs[i];
+        if (x < x0 - 20 || x > x1 + 20 || z < z0 - 20 || z > z1 + 20) continue;
+        if (line.project(x, z).d < 20) sidePts.push([x, z]);
+      }
+    }
+  }
   for (let s = 0; s < L; s += 17) {
     const f = line.at(s);
+    const pr = nearFinish(s, 170) ? 11 : 8.5;
+    if (sidePts.some(([x, z]) => Math.hypot(x - f.x, z - f.z) < pr + 8)) continue;
     const fin2 = nearFinish(s, 170);
     const [x, z] = off(f, (Math.floor(s / 17) % 2 ? 1 : -1) * 2.5);
-    pools.night(nightPool(x, f.y + 0.1, z, fin2 ? 11 : 8.5, fin2 ? "#8a6a3a" : "#6e5230", 0.12));
+    // Draped on the road (a flat disc floats over the slopes; big fan triangles reaching the pavements lift off the tarmac).
+    const drape = (px: number, pz: number) => {
+      const q = line.at(s + (px - f.x) * f.tx + (pz - f.z) * f.tz);
+      const lat = Math.abs((px - q.x) * -q.tz + (pz - q.z) * q.tx);
+      return (lat < half + 0.3 ? q.y : Math.max(q.y, H(px, pz))) + 0.07;
+    };
+    pools.night(drapedPool(x, z, fin2 ? 11 : 8.5, fin2 ? "#8a6a3a" : "#6e5230", 0.12, drape));
   }
   const poolMeshes = pools.build(root, false);
 
@@ -503,6 +659,45 @@ export function* critSteps(ctx: SiteContext, spec: CritSpec): KitSteps<CritBuild
     lamps,
     floodlights,
   };
+}
+
+/** A night pool (colour fading to the rim) in rings, every vertex on the surface `yAt` (cf. plateau `nightPool`). */
+function drapedPool(x: number, z: number, r: number, color: string, on: number, yAt: (x: number, z: number) => number) {
+  const SEG = 14;
+  const RINGS = 5;
+  const c = new THREE.Color(color);
+  const pos: number[] = [];
+  const col: number[] = [];
+  const pt = (ring: number, k: number) => {
+    const a = (k / SEG) * Math.PI * 2;
+    const rr = (ring / RINGS) * r;
+    const px = x + Math.cos(a) * rr;
+    const pz = z + Math.sin(a) * rr;
+    const w = 1 - ring / RINGS;
+    return [px, yAt(px, pz), pz, c.r * w, c.g * w, c.b * w];
+  };
+  const push = (...vs: number[][]) => {
+    for (const v of vs) {
+      pos.push(v[0], v[1], v[2]);
+      col.push(v[3], v[4], v[5]);
+    }
+  };
+  for (let ring = 0; ring < RINGS; ring++) {
+    for (let k = 0; k < SEG; k++) {
+      const a0 = pt(ring, k);
+      const a1 = pt(ring, k + 1);
+      const b0 = pt(ring + 1, k);
+      const b1 = pt(ring + 1, k + 1);
+      if (ring === 0) push(a0, b1, b0);
+      else push(a0, b1, b0, a0, a1, b1);
+    }
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
+  g.setAttribute("color", new THREE.Float32BufferAttribute(col, 3));
+  g.setAttribute("normal", new THREE.Float32BufferAttribute(new Float32Array(pos.length).map((_, i) => (i % 3 === 1 ? 1 : 0)), 3));
+  g.setAttribute("aOn", new THREE.Float32BufferAttribute(new Float32Array(pos.length / 3).fill(on), 1));
+  return g;
 }
 
 const wrapD = (d: number, L: number) => ((((d + L / 2) % L) + L) % L) - L / 2;

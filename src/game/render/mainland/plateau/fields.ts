@@ -9,6 +9,7 @@ import { pbox, pcyl } from "../../props/kit";
 import { ROW_SEGMENT, lavenderRow, sunflowerRow } from "../../props/vegetation";
 import type { KitBuild, SiteContext } from "../types";
 import { Sink, bakeProp, finishBuild, nightQuad, tickPlateau, trs, type Vec2 } from "./common";
+import { registerBuilding } from "../standalone";
 
 /**
  * Plateau field dressing: lavender and sunflower row fields (the shared
@@ -252,10 +253,12 @@ function buildDistillery(sink: Sink, spec: DistillerySpec, heightAt: (x: number,
   }
   const y0 = hi;
   const m = trs(spec.x, y0, spec.z, spec.heading);
+  registerBuilding({ name: "lavender distillery", x: spec.x, z: spec.z, w: W, d: D, yaw: spec.heading, floor: y0 });
   const plinth = y0 - lo + 0.3;
   const parts: Geo[] = [];
   // Stone body, quoins, plinth.
-  parts.push(pbox(W + 0.4, plinth, D + 0.4, "#a89a86", 0, -plinth, 0));
+  // Its top 6 cm proud of the floor (on flat ground the floor level is the terrain: flush, they'd z-fight).
+  parts.push(pbox(W + 0.4, plinth + 0.06, D + 0.4, "#a89a86", 0, -plinth, 0));
   parts.push(pbox(W, H, D, "#e3d3b4", 0, 0, 0));
   for (const sx of [-1, 1]) for (const sz of [-1, 1]) for (let k = 0; k < 6; k++) parts.push(pbox(0.5, 0.4, 0.5, k % 2 ? "#cdbb98" : "#d8c8a6", sx * (W / 2 - 0.2), k * 0.85, sz * (D / 2 - 0.2)));
   // Roof (ridge along the long axis: local X) — terracotta.

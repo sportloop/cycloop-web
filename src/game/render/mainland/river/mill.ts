@@ -2,6 +2,7 @@ import * as THREE from "three";
 import { at, faceted, mergeParts, paint, paintFaces, type Geo } from "../../props/countryside-geo";
 import { bakedMaterial, pball, pbox, pcyl } from "../../props/kit";
 import type { KitBuild, SiteContext } from "../types";
+import { registerBuilding } from "../standalone";
 import { riverWaterMaterial, tickRiverTime } from "./materials";
 import { Collector, beam, chimney, gableRoof, gableWall, stonePatch, trs, wallLantern, windowParts } from "./parts";
 import { fixWinding } from "./river";
@@ -38,14 +39,17 @@ export function buildWatermill(ctx: SiteContext, spec: WatermillSpec): KitBuild 
   const BW = 7;
   const BD = 10;
   let ground = Infinity;
+  let groundHi = -Infinity;
   for (const [x, z] of [
     [-BW / 2, -BD / 2],
     [BW / 2, -BD / 2],
     [-BW / 2, BD / 2],
     [BW / 2, BD / 2],
     [0, 0],
-  ])
+  ]) {
     ground = Math.min(ground, g(x, z));
+    groundHi = Math.max(groundHi, g(x, z));
+  }
   const wheelX = ws * (BW / 2 + 1.25);
   const water = spec.waterLevel ?? g(wheelX, 0) - 0.3;
   const R = 3.0;
@@ -58,10 +62,12 @@ export function buildWatermill(ctx: SiteContext, spec: WatermillSpec): KitBuild 
   const roofC = "#c4553b";
   const H1 = 3.6;
   const H2 = 3.0;
-  const y0 = ground;
+  // Floor just under the bank's top (not dug into it); the plinth reaches down to the low side.
+  const y0 = Math.max(ground, groundHi - 0.25);
+  registerBuilding({ name: "watermill", x: spec.position.x, z: spec.position.z, w: BW, d: BD, yaw: spec.heading, floor: y0, water: true });
 
   // Plinth + stone ground floor.
-  c.add(pbox(BW + 0.4, 1.4, BD + 0.4, stoneDark, 0, y0 - 1.2, 0));
+  c.add(pbox(BW + 0.4, y0 - ground + 1.4, BD + 0.4, stoneDark, 0, ground - 1.2, 0));
   c.add(pbox(BW, H1, BD, stone, 0, y0, 0));
   for (const [sx, rot] of [
     [1, Math.PI / 2],

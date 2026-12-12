@@ -10,6 +10,9 @@ import { nightness } from "../foothills/common";
 import { trs } from "../plateau/common";
 import type { KitSteps } from "../steps";
 import type { KitBuild, SiteContext } from "../types";
+import { addKitTrees } from "../../flora";
+import { BUILDING_RULES, flattestSite, registerBuilding } from "../standalone";
+import { TreeSpacing } from "../../flora/spacing";
 import { bobbingBoat, boulder, Facets, GRANITE, gullFlock, hash01, LICHEN, lodSwitch, pine, shrub, sprayBursts, SpokesBuilder, spokesKit, TIMBER, type Geo } from "./common";
 
 /**
@@ -46,11 +49,12 @@ function gable(w: number, l: number, h: number, col: string, eave = 0.35): Geo {
   const W = w / 2 + eave;
   const L = l / 2 + eave;
   const p = (x: number, y: number, z: number) => ({ x, y, z });
-  f.quad(p(-W, 0, L), p(-W, 0, -L), p(0, h, -L), p(0, h, L), col);
-  f.quad(p(W, 0, -L), p(W, 0, L), p(0, h, L), p(0, h, -L), col);
-  f.tri(p(-W, 0, L), p(0, h, L), p(W, 0, L), col);
-  f.tri(p(W, 0, -L), p(0, h, -L), p(-W, 0, -L), col);
-  f.quad(p(-W, 0, -L), p(-W, 0, L), p(W, 0, L), p(W, 0, -L), col);
+  // Wound to face out (the soffit faces down: not flush-up against the wall top it sits on).
+  f.quad(p(0, h, L), p(0, h, -L), p(-W, 0, -L), p(-W, 0, L), col);
+  f.quad(p(0, h, -L), p(0, h, L), p(W, 0, L), p(W, 0, -L), col);
+  f.tri(p(W, 0, L), p(0, h, L), p(-W, 0, L), col);
+  f.tri(p(-W, 0, -L), p(0, h, -L), p(W, 0, -L), col);
+  f.quad(p(W, 0, -L), p(W, 0, L), p(-W, 0, L), p(-W, 0, -L), col);
   return f.geometry();
 }
 
@@ -74,19 +78,28 @@ function footprint(ctx: SiteContext, x: number, z: number, yaw: number, w: numbe
 
 /**
  * A spot on the islet near bearing `a` / radius `k` at least `clear` m from
- * the road and outside `taken` (nudged round the islet until it fits).
+ * the road and outside `taken` (nudged round the islet until it fits). With
+ * `flat` (a building's ctx + footprint), the nearest spot whose ground varies
+ * less than BUILDING_RULES allows (render/mainland/standalone.ts), else the
+ * flattest one found.
  */
-function spot(spec: IsletSpec, a: number, k: number, clear: number, taken: Disc[], r: number): XZ {
+function spot(spec: IsletSpec, a: number, k: number, clear: number, taken: Disc[], r: number, flat?: { ctx: SiteContext; w: number; d: number }): XZ {
   const i = spec.islet;
-  for (let tries = 0; tries < 40; tries += 1) {
+  let best: { p: XZ; range: number } | null = null;
+  for (let tries = 0; tries < (flat ? 80 : 40); tries += 1) {
     const da = (tries % 2 ? 1 : -1) * Math.ceil(tries / 2) * 0.07;
     const dk = ((tries % 5) - 2) * 0.05;
     const p = isletPoint(i, a + da, Math.max(0.1, k + dk));
     if (spec.roadDist(p[0], p[1]) < clear + r) continue;
     if (taken.some((t) => Math.hypot(t.x - p[0], t.z - p[1]) < t.r + r)) continue;
-    return p;
+    if (!flat) return p;
+    // Any yaw: the square round the footprint.
+    const s = Math.max(flat.w, flat.d);
+    const f = footprint(flat.ctx, p[0], p[1], 0, s, s);
+    if (f.hi - f.lo <= BUILDING_RULES.range * 0.8) return p;
+    if (!best || f.hi - f.lo < best.range) best = { p, range: f.hi - f.lo };
   }
-  return isletPoint(i, a, k);
+  return best?.p ?? isletPoint(i, a, k);
 }
 
 /** Yaw that turns local +z (a building's front) towards (tx, tz) from (x, z). */
@@ -159,6 +172,9 @@ export function* isletSteps(ctx: SiteContext, spec: IsletSpec): KitSteps<KitBuil
   // --- Pines and gorse -----------------------------------------------------------------
   const step = 13;
   let trees = 0;
+  // Umbrella crowns (≈ 0.48 h wide, shifted ~0.25 h downwind) never interpenetrate (flora/spacing.ts).
+  const crowns = new TreeSpacing();
+  const kitCrowns: { x: number; z: number; r: number }[] = [];
   for (let gx = -I.rx * 1.2; gx <= I.rx * 1.2; gx += step)
     for (let gz = -I.rx * 1.2; gz <= I.rx * 1.2; gz += step) {
       const x = I.x + gx + (hash01(gx, gz) - 0.5) * step;
@@ -175,12 +191,17 @@ export function* isletSteps(ctx: SiteContext, spec: IsletSpec): KitSteps<KitBuil
       const dens = clump > 0.5 ? 0.3 + (clump - 0.5) * 1.2 : 0.03;
       if (roll < dens) {
         const h = 5.5 + hash01(x, z + 1) * 4.5 - w.k * 1.5;
+        const c = { x: x + LEAN[0] * h * 0.25, z: z + LEAN[1] * h * 0.25, r: h * 0.48 };
+        if (!crowns.fits(c.x, c.z, c.r, 6)) continue;
+        crowns.add(c.x, c.z, c.r);
+        kitCrowns.push(c);
         for (const g of pine(x, y - 0.2, z, h, LEAN[0], LEAN[1], trees + I.seed * 101)) b.vc(g);
         trees += 1;
       } else if (roll > 0.82) {
         b.vc(shrub(x, y, z, 1.0 + hash01(z, x) * 1.2, Math.floor(roll * 1000)));
       }
     }
+  addKitTrees("spokes-islet", kitCrowns);
   yield;
 
   // --- Tide pools on the rock bench ------------------------------------------------------
@@ -246,13 +267,14 @@ export function* isletSteps(ctx: SiteContext, spec: IsletSpec): KitSteps<KitBuil
 
 function chapel(ctx: SiteContext, spec: IsletSpec, b: SpokesBuilder, near: SpokesBuilder, taken: Disc[]) {
   const I = spec.islet;
-  const [x, z] = spot(spec, -1.75, 0.42, 9, taken, 10);
+  const [x, z] = spot(spec, -1.75, 0.42, 9, taken, 10, { ctx, w: 8, d: 12 });
   const road = isletPoint(I, -1.75, 0.0);
   const yaw = facing(x, z, road[0], road[1]);
   const w = 6;
   const l = 10;
   const { lo, hi } = footprint(ctx, x, z, yaw, w + 2, l + 2);
   const y = hi + 0.2;
+  registerBuilding({ name: "Hubholm chapel", x, z, w, d: l, yaw, floor: y });
   const g: Geo[] = [];
   // Plinth, whitewashed nave, slate roof, bell-cote on the front gable, door, windows.
   g.push(pbox(w + 0.5, y - lo + 0.5, l + 0.5, "#b8ad9c", 0, lo - y - 0.3, 0));
@@ -374,12 +396,13 @@ function huts(ctx: SiteContext, spec: IsletSpec, b: SpokesBuilder, near: SpokesB
   const walls = ["#3b3a38", "#5c4a3a", "#6d7f88", "#7a3b2e"];
   const doors = ["#c2412e", "#2f7fc2", "#e2b23a", "#f4efe4"];
   for (let k = 0; k < 4; k += 1) {
-    const [x, z] = spot(spec, a + (k - 1.5) * 0.17, 0.64, 6, taken, 4.5);
+    const [x, z] = spot(spec, a + (k - 1.5) * 0.17, 0.64, 6, taken, 4.5, { ctx, w: 4.2, d: 4.6 });
     const yaw = facing(x, z, sea[0], sea[1]) + (k - 1.5) * 0.15;
     const w = 3.4 + (k % 2) * 0.8;
     const d = 4.6;
     const { lo, hi } = footprint(ctx, x, z, yaw, w, d);
     const y = hi + 0.1;
+    registerBuilding({ name: `Truer's Rock fishing hut ${k + 1}`, x, z, w, d, yaw, floor: y });
     const g: Geo[] = [];
     g.push(pbox(w + 0.3, y - lo + 0.4, d + 0.3, "#8f8579", 0, lo - y - 0.3, 0));
     g.push(pbox(w, 2.5, d, walls[k], 0, 0, 0));
@@ -424,8 +447,8 @@ function huts(ctx: SiteContext, spec: IsletSpec, b: SpokesBuilder, near: SpokesB
         const t1 = (j + 1) / n;
         const sag = (t: number) => 0.6 * Math.sin(Math.PI * t);
         const P = (t: number, dy: number) => ({ x: p1x + (p2x - p1x) * t, y: y1 + (y2 - y1) * t + 2.35 - sag(t) - dy, z: p1z + (p2z - p1z) * t });
+        // One sheet: the cloth material is two-sided (a second, reversed sheet in another shade z-fought it).
         net.quad(P(t0, 1.5), P(t1, 1.5), P(t1, 0), P(t0, 0), k ? "#7f9a74" : "#b89a62");
-        net.quad(P(t1, 1.5), P(t0, 1.5), P(t0, 0), P(t1, 0), k ? "#6f8a64" : "#a88a52");
       }
       near.cloth(net.geometry());
     }
@@ -502,8 +525,12 @@ function light(ctx: SiteContext, spec: IsletSpec, b: SpokesBuilder, near: Spokes
   const sea = isletPoint(I, 1.1, 1.3);
   const inland: XZ = [x - (sea[0] - x) * 0.6, z - (sea[1] - z) * 0.6];
   const il = Math.hypot(inland[0] - x, inland[1] - z) || 1;
-  const cx = x + ((inland[0] - x) / il) * 17;
-  const cz = z + ((inland[1] - z) / il) * 17;
+  const cx0 = x + ((inland[0] - x) / il) * 17;
+  const cz0 = z + ((inland[1] - z) / il) * 17;
+  // The flattest ground near there (no cottage hanging off the rock on a tall plinth).
+  const site = flattestSite(ctx.heightAt, cx0, cz0, 9, 7, facing(cx0, cz0, x, z), 10, (px, pz) => Math.hypot(px - x, pz - z) > 13 && spec.roadDist(px, pz) > 6);
+  const cx = site?.x ?? cx0;
+  const cz = site?.z ?? cz0;
   const yaw = facing(cx, cz, x, z);
   const fp = footprint(ctx, cx, cz, yaw, 9, 7);
   const house: HouseSpec = {
@@ -525,6 +552,7 @@ function light(ctx: SiteContext, spec: IsletSpec, b: SpokesBuilder, near: Spokes
   };
   const { geo } = houseGeometry(house, fp.hi - fp.lo + 0.4);
   b.vc(place(geo, cx, fp.hi + 0.2, cz, yaw));
+  registerBuilding({ name: "Rimhead keeper's cottage", x: cx, z: cz, w: 8, d: 6, yaw, floor: fp.hi + 0.2 });
   const wallR = 27;
   const c0x = (x + cx) / 2;
   const c0z = (z + cz) / 2;

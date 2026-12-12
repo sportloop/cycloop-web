@@ -2,10 +2,11 @@ import * as THREE from "three";
 import { bakedGlowMaterial, pbox, pcyl } from "../../props/kit";
 import { paint, type Geo } from "../../props/countryside-geo";
 import { pineTree } from "../../props/vegetation";
-import { floraMaterial } from "../../flora";
+import { addKitTrees, floraMaterial } from "../../flora";
 import { bakeSway, windDepthMaterial } from "../../flora/wind";
 import { toonVertexColors } from "../../toon";
 import type { KitBuild, SiteContext } from "../types";
+import { registerBuilding } from "../standalone";
 import { block, door, gableRoof, hipRoof, parts, transformAll, windows, type Parts } from "./buildings";
 import { finish, masonry, masonryMaterial, mergeVC, nightness, rngFor, Soup, type XZ } from "./common";
 
@@ -85,6 +86,7 @@ export function buildHotSprings(ctx: SiteContext, spec: HotSpringsSpec): KitBuil
 
   // ---------------------------------------------------------------- bath house
   const bt = plinth(0, 0, 17, 12);
+  registerBuilding({ name: "bath house", x: position.x, z: position.z, w: 13, d: 8, yaw: heading, floor: y0 + bt });
   const BW = 13;
   const BD = 8;
   block(p, BW, 0.8, BD, 0, bt, 0, "#9d9384", 1);
@@ -309,6 +311,7 @@ export function buildHotSprings(ctx: SiteContext, spec: HotSpringsSpec): KitBuil
   pt.lo.dispose();
   const pg = bakeSway(pt.hi, pt.canopyBase, pt.height, 0.28);
   const pines = new THREE.InstancedMesh(pg, floraMaterial("tree"), pinesLocal.length);
+  addKitTrees("hotsprings", pinesLocal.map(([lx, lz, s]) => ({ ...toWorld(lx, lz), r: 2.45 * s })));
   pinesLocal.forEach(([lx, lz, s], i) => {
     const w = toWorld(lx, lz);
     pines.setMatrixAt(i, new THREE.Matrix4().compose(new THREE.Vector3(w.x, ctx.heightAt(w.x, w.z) - 0.2, w.z), new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), rng() * 6), new THREE.Vector3(s, s, s)));

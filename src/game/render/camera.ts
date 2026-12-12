@@ -45,6 +45,9 @@ const RIGS: Record<CameraMode, Rig> = {
  * orbits the rider with the bike's yaw, so the view swings round smoothly
  * (no cut) to look down the road the other way.
  */
+/** Ground this far (m) over the road at the eye is a roof (a tunnel's mountain), not ground to climb over. */
+const ROOF = 6;
+
 export class CameraRig {
   mode: CameraMode = "chase";
   private position = new THREE.Vector3();
@@ -86,6 +89,8 @@ export class CameraRig {
    */
   devView: { eye: [number, number, number]; at: [number, number, number] } | null = null;
   private rumbleT = 0;
+  /** Eased distance (m) the eye sits behind the rider along the road. */
+  private back = 0;
   /** Smoothed rumble intensity 0..1 (eased across surface transitions). */
   private rumble = 0;
 
@@ -104,14 +109,29 @@ export class CameraRig {
     const rig = RIGS[this.mode];
     const r = this.routeOf(rider.routeId);
     const d = routePos(rider);
-    const s = r.sample(d - rig.back, this.sample);
+    // Tight turns (tunnel mouths, junctions): the road behind bends out of
+    // sight, and an eye on it looks across the corner (through walls). Pull
+    // in closer as the road behind turns away from the rider's heading.
+    let back = rig.back;
+    if (back > 0 && back < 20) {
+      const here = r.sample(d, this.sample);
+      const hx = here.tx;
+      const hz = here.tz;
+      const behind = r.sample(d - back, this.sample);
+      const turn = Math.acos(Math.max(-1, Math.min(1, hx * behind.tx + hz * behind.tz)));
+      back *= 1 - 0.55 * smoothstep(0.25, 0.9, turn);
+    }
+    this.back += (back - this.back) * damp(4, dt);
+    if (!this.initialised) this.back = back;
+    const s = r.sample(d - this.back, this.sample);
     const rx = -s.tz;
     const rz = s.tx;
     // Stay inside the race barriers (≈4.75 m from centre) so props/crowds never sit between lens and rider.
     const lat = Math.max(-4.2, Math.min(4.2, rider.lateral + rig.side));
     this.desired.set(s.x + rx * lat, s.y + rig.height, s.z + rz * lat);
+    // Over the ground — unless the ground is a roof over the road (a tunnel's mountain).
     const ground = this.groundAt(this.desired.x, this.desired.z);
-    if (this.desired.y < ground + 1) this.desired.y = ground + 1;
+    if (this.desired.y < ground + 1 && ground < s.y + ROOF) this.desired.y = ground + 1;
 
     const a = r.sample(d + rig.lookAhead, this.sample);
     this.desiredTarget.set(a.x - a.tz * rider.lateral, a.y + rig.lookHeight, a.z + a.tx * rider.lateral);
@@ -122,7 +142,7 @@ export class CameraRig {
       this.swing(this.desired, yaw);
       this.swing(this.desiredTarget, yaw);
       const g = this.groundAt(this.desired.x, this.desired.z);
-      if (this.desired.y < g + 1) this.desired.y = g + 1;
+      if (this.desired.y < g + 1 && g < c.y + ROOF) this.desired.y = g + 1;
     }
 
     if (!this.initialised) {
@@ -153,7 +173,7 @@ export class CameraRig {
       const radius = 8 - sweep * 2.2;
       this.orbit.set(cx + Math.sin(angle) * radius, c.y + 2.4 - sweep * 0.9, cz + Math.cos(angle) * radius);
       const ground = this.groundAt(this.orbit.x, this.orbit.z);
-      if (this.orbit.y < ground + 0.8) this.orbit.y = ground + 0.8;
+      if (this.orbit.y < ground + 0.8 && ground < c.y + ROOF) this.orbit.y = ground + 0.8;
       this.orbitTarget.set(cx, c.y + 1.15, cz);
       this.camera.position.lerpVectors(this.position, this.orbit, w);
       this.camera.lookAt(this.desiredTarget.lerpVectors(this.target, this.orbitTarget, w));

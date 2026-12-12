@@ -169,7 +169,19 @@ export function buildPierHead(ctx: SiteContext, centre: { x: number; z: number }
     );
     if (k % 3 === 0) b.vc(pcyl(0.05, 0.05, 1.05, PAINT, x0, deckY, z0, 4));
   }
-  // Lamps + benches along the legs (outer side).
+  // Benches round the platform, inboard of its rail, looking out to sea over
+  // the loop deck. (The legs' 7 m deck has no footway: its rail stands 0.3 m
+  // off the carriageway, so a bench there stood in the rail and half in the
+  // road envelope, where roadClearance trimmed its seat.)
+  for (let k = 0; k < 8; k += 1) {
+    const a = ((k + 0.5) / 8) * Math.PI * 2;
+    const ux = Math.cos(a);
+    const uz = Math.sin(a);
+    const rr = r - 0.3 - 0.75;
+    const yaw = Math.atan2(ux, uz);
+    for (const g of benchParts()) b.vc(placed(g, centre.x + ux * rr, deckY, centre.z + uz * rr, yaw));
+  }
+  // Lamps along the legs, on the rail line.
   for (const leg of legs) {
     let acc = 0;
     for (let i = 1; i < leg.length; i += 1) {
@@ -178,22 +190,27 @@ export function buildPierHead(ctx: SiteContext, centre: { x: number; z: number }
       acc = 0;
       const f = leg[i];
       for (const s of [-1, 1]) {
-        const x = f.x + f.rx * (half + 0.45) * s;
-        const z = f.z + f.rz * (half + 0.45) * s;
+        const x = f.x + f.rx * (half + 0.3) * s;
+        const z = f.z + f.rz * (half + 0.3) * s;
         b.vc(pcyl(0.07, 0.1, 3.6, "#2a3a44", x, f.y, z, 6));
         b.vc(pcyl(0.05, 0.05, 0.6, "#2a3a44", x, f.y + 3.6, z, 4));
         b.glow(pball(0.24, "#fff1c4", x, f.y + 4.3, z, 1.3, 6));
-        if (hashN(i, s) > 0.2) {
-          const bx = f.x + f.rx * (half + 0.15) * s + f.tx * 4;
-          const bz = f.z + f.rz * (half + 0.15) * s + f.tz * 4;
-          b.vc(placed(pbox(1.8, 0.1, 0.5, "#8a6a48", 0, 0, 0), bx, f.y + 0.45, bz, Math.atan2(f.tx, f.tz) + Math.PI / 2));
-          b.vc(placed(pbox(1.8, 0.5, 0.08, "#8a6a48", 0, 0, 0), bx + f.rx * 0.22 * s, f.y + 0.55, bz + f.rz * 0.22 * s, Math.atan2(f.tx, f.tz) + Math.PI / 2));
-        }
       }
     }
   }
   b.build(root);
   return kitOf(root);
+}
+
+/** A promenade bench (local: sitter looks +Z, seat centred on the origin, y = deck): closed boxes only. */
+function benchParts() {
+  const wood = "#8a6a48";
+  const iron = "#2a3a44";
+  return [
+    pbox(1.8, 0.08, 0.46, wood, 0, 0.42, 0.02),
+    pbox(1.8, 0.42, 0.07, wood, 0, 0.56, -0.24),
+    ...[-0.78, 0.78].flatMap((u) => [pbox(0.07, 0.42, 0.44, iron, u, 0, 0), pbox(0.07, 0.62, 0.07, iron, u, 0.4, -0.24)]),
+  ];
 }
 
 function paintPlanks(g: THREE.BufferGeometry) {
@@ -271,8 +288,9 @@ export function buildSaltings(ctx: SiteContext, deck: Frame[], half: number): Ki
     const g = ctx.heightAt(x, z);
     const by = Math.max(g, e.y - 0.3);
     const fy = Math.atan2(-e.rx * side, -e.rz * side);
-    b.vc(placed(pbox(0.14, 1.4, 0.14, "#5e4a36", -0.9, 0, 0), x, by, z, fy));
-    b.vc(placed(pbox(0.14, 1.4, 0.14, "#5e4a36", 0.9, 0, 0), x, by, z, fy));
+    // Posts down to the marsh (the board is kept at deck height).
+    b.vc(placed(pbox(0.14, by + 1.4 - g, 0.14, "#5e4a36", -0.9, 0, 0), x, g, z, fy));
+    b.vc(placed(pbox(0.14, by + 1.4 - g, 0.14, "#5e4a36", 0.9, 0, 0), x, g, z, fy));
     const board = pbox(2.2, 1.2, 0.1, "#2f6a4f", 0, 0, 0);
     board.rotateX(-0.35);
     b.vc(placed(board, x, by + 1.2, z, fy));

@@ -3,9 +3,11 @@ import { createRng } from "../../core/math";
 import { SEA_LEVEL, WORLD_SEED, WORLD_SIZE, type World } from "../../world/island";
 import { createZones, mainlandZones, type MainlandZones } from "../../world/mainland";
 import { fieldAt, FIELD_LOOKS, mainlandCover, type MainlandCover } from "../../world/mainlandFields";
+import { snowCover } from "../../world/snow";
 import { isOnTrafficCorridor } from "../../world/traffic";
 import type { Placement } from "../flora/index";
 import type { SpeciesId } from "../flora/species";
+import { crownOf, SPACING, TreeSpacing } from "../flora/spacing";
 
 /**
  * Mainland tree scatter for one 400 m cell (render/flora/mainland.ts streams
@@ -125,9 +127,32 @@ export function createMainlandScatter(world: World, SHAPE: ShapeTable) {
    * where it's exposed), yaw, and a patchy tint / hue (whole stands share a
    * slightly different green).
    */
+  /** Per cell (generators may interleave): its crowns placed so far and its corner. */
+  const spacingOf = new WeakMap<Bins, { crowns: TreeSpacing; x0: number; z0: number }>();
   const placeTree = (bins: Bins, rng: () => number, id: SpeciesId, x: number, z: number, s: number, windBent = 0) => {
-    const [sy0, sy1, lean] = SHAPE[id] ?? [0.9, 1.1, 0.05];
+    // Crowns never interpenetrate (flora/spacing.ts): not with this cell's
+    // trees, and not across a cell edge — each crown keeps SPACING × its own
+    // radius from its cell's edges, so two cells' crowns keep the sum.
+    const crown = crownOf(id, s);
+    const sp = spacingOf.get(bins);
+    if (crown > 0 && sp) {
+      const m = SPACING * crown;
+      if (x - sp.x0 < m || sp.x0 + CELL - x < m || z - sp.z0 < m || sp.z0 + CELL - z < m) return;
+      if (!sp.crowns.fits(x, z, crown)) return;
+    }
     const y = ground(x, z, 0.45 * s) - 0.15 * s;
+    // Ashcrown above the snow line: only snow-laden pines (no leafy trees or
+    // bushes), thinning as the snow deepens.
+    if (id !== "rock" && id !== "hedge") {
+      const snow = snowCover(x, z, y);
+      if (snow > 0) {
+        const hash = Math.abs(Math.sin(x * 12.9898 + z * 78.233) * 43758.5453) % 1;
+        if (hash < snow * 0.35 || (id === "bush" && snow > 0.3)) return;
+        if (snow > 0.3) id = "pineSnow";
+      }
+    }
+    const [sy0, sy1, lean] = SHAPE[id] ?? [0.9, 1.1, 0.05];
+    if (crown > 0 && sp) sp.crowns.add(x, z, crown);
     let list = bins.get(id);
     if (!list) bins.set(id, (list = []));
     const t = tintField(x / 90, z / 90);
@@ -337,6 +362,7 @@ export function createMainlandScatter(world: World, SHAPE: ShapeTable) {
     *cell(cx: number, cz: number): Generator<void, Bins, void> {
       const rng = createRng((cx * 73856093) ^ (cz * 19349663) ^ 0x5eed);
       const bins: Bins = new Map();
+      spacingOf.set(bins, { crowns: new TreeSpacing(), x0: cx * CELL, z0: cz * CELL });
       for (let row = 0; row < CELL; row += G) {
         scatterRow(cx, cz, bins, rng, row);
         if (row + G < CELL) yield;

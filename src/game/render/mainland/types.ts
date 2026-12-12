@@ -10,6 +10,8 @@ export type SiteContext = {
   heightAt: (x: number, z: number) => number;
   /** Distance (m) to the edge of the nearest road (negative on it) — any road, not just the kit's own. */
   roadDistance?: (x: number, z: number) => number;
+  /** Surface level of the road at (x, z) (null off the roads) — zebras and kerbs painted on another road. */
+  roadSurface?: (x: number, z: number) => number | null;
   /** Deterministic seed for this site. */
   seed: number;
 };

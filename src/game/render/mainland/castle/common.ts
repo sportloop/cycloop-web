@@ -2,6 +2,8 @@ import * as THREE from "three";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import { addFloraKeepOut } from "../../flora";
 import { runSteps, type KitSteps } from "../steps";
+import { resolveFlushSteps } from "../flush";
+import { rangesOf } from "../../props/countryside-geo";
 import { bakedGlowMaterial, bakedMaterial, clothMaterial } from "../../props/kit";
 import type { PathXZ, SiteContext } from "../types";
 
@@ -248,7 +250,9 @@ export class KitBaker {
   ) {}
 
   private bucket(material: THREE.Material, layer: BakeLayer, x: number, z: number, attrs: string) {
-    const chunked = material === bakedMaterial();
+    // Glow on a layered prop (lamp lanterns) follows its layer + chunk, so it hides with the
+    // pole instead of floating on its own at distance (dev/propAudit.ts found them).
+    const chunked = material === bakedMaterial() || (material === bakedGlowMaterial() && layer !== "solid");
     const size = layer === "solid" ? this.chunk : this.lodChunk;
     const cx = chunked ? Math.floor(x / size) : 0;
     const cz = chunked ? Math.floor(z / size) : 0;
@@ -329,6 +333,9 @@ export class KitBaker {
     const near = new Map<string, THREE.Mesh>();
     const far = new Map<string, THREE.Mesh>();
     let triangles = 0;
+    /** Layered solids by layer + chunk, and the layered glow to hang under them. */
+    const owners = new Map<string, THREE.Mesh>();
+    const glows: [string, THREE.Mesh][] = [];
     for (const b of this.buckets.values()) {
       if (!b.geos.length) continue;
       const merged = yield* mergeSteps(b.geos);
@@ -342,12 +349,29 @@ export class KitBaker {
       m.castShadow = b.shadow && !glow && b.material !== clothMaterial() && b.layer !== "far" && b.layer !== "detail";
       m.receiveShadow = !glow;
       m.name = `${name}:${b.layer}:${b.cx},${b.cz}`;
+      triangles += merged.attributes.position.count / 3;
+      if (glow && b.layer !== "solid") {
+        glows.push([`${b.layer}|${b.cx},${b.cz}`, m]);
+        yield;
+        continue;
+      }
+      if (b.material === bakedMaterial()) owners.set(`${b.layer}|${b.cx},${b.cz}`, m);
       if (b.layer === "detail") details.push(m);
       if (b.layer === "near") near.set(`${b.cx},${b.cz}`, m);
       if (b.layer === "far") far.set(`${b.cx},${b.cz}`, m);
       root.add(m);
-      triangles += merged.attributes.position.count / 3;
       yield;
+    }
+    // Layered glow: a child of its layer's solid mesh in the same chunk (shown / hidden with it).
+    for (const [key, m] of glows) {
+      // Same layer + chunk, else a neighbouring chunk of that layer (a prop's glow can centre across a chunk line).
+      let owner = owners.get(key);
+      if (!owner) {
+        const [layer, c] = key.split("|");
+        const [cx, cz] = c.split(",").map(Number);
+        for (let dx = -1; dx <= 1 && !owner; dx++) for (let dz = -1; dz <= 1 && !owner; dz++) owner = owners.get(`${layer}|${cx + dx},${cz + dz}`);
+      }
+      (owner ?? root).add(m);
     }
     this.buckets.clear();
     return { root, details, near, far, triangles };
@@ -502,6 +526,7 @@ const MERGE_STEP = 240_000;
  * `mergeGeometries(geos, false)` for the baker's non-indexed, same-layout
  * geometries, copied a slice at a time (same result, bit for bit). Falls back
  * to `mergeGeometries` for anything else (indexed, morphs, mixed layouts).
+ * Flush faces between parts are resolved (mainland/flush.ts).
  */
 export function* mergeSteps(geos: Geo[]): KitSteps<Geo | null> {
   const first = geos[0];
@@ -539,5 +564,8 @@ export function* mergeSteps(geos: Geo[]): KitSteps<Geo | null> {
     }
     out.setAttribute(n, new THREE.BufferAttribute(arr, f.itemSize, f.normalized));
   }
+  // Parts flush with each other in different colours: the smaller one stands proud (no z-fighting; mainland/flush).
+  yield* resolveFlushSteps(out, rangesOf(geos));
   return out;
 }
+

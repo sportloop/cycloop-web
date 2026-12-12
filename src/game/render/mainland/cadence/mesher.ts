@@ -117,11 +117,12 @@ export class Mesher {
     for (let i = 0; i < 4; i++) {
       const c0 = corners[i];
       const c1 = corners[(i + 1) % 4];
+      // Wound to face out (c0 → c1 turns about d the other way).
       this.quad(
-        [a[0] + c0[0], a[1] + c0[1], a[2] + c0[2]],
         [a[0] + c1[0], a[1] + c1[1], a[2] + c1[2]],
-        [b[0] + c1[0], b[1] + c1[1], b[2] + c1[2]],
+        [a[0] + c0[0], a[1] + c0[1], a[2] + c0[2]],
         [b[0] + c0[0], b[1] + c0[1], b[2] + c0[2]],
+        [b[0] + c1[0], b[1] + c1[1], b[2] + c1[2]],
         colour
       );
     }

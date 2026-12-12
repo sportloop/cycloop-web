@@ -53,7 +53,24 @@ export type RoadSection = {
   hidden?: boolean;
   /** Cliff / ledge road: the terrain is graded only under the road bed + `LEDGE_MARGIN` (see `RouteRoad.ledge`). */
   ledge?: boolean;
+  /**
+   * The section runs through a tunnel (a kit builds the bore and portals): the
+   * road is drawn, but the hill over it is left alone (no grading / clearing).
+   */
+  tunnel?: boolean;
+  /**
+   * Paved half width (m) the section starts at, easing to its own over its
+   * first `TAPER_LENGTH` m — a narrower road running on from a wider one
+   * without a step in the edges at the joint (`RouteRoad.taperFrom`).
+   */
+  taperFrom?: number;
 };
+
+/** Run (m) at a benched road's open ends still carved by the traffic network (`RouteRoadSpec.benched`). */
+const BENCH_JOIN = 24;
+
+/** Length (m) of a section's width taper (`RoadSection.taperFrom`). */
+export const TAPER_LENGTH = 40;
 
 export type RouteRoadSpec = {
   id: string;
@@ -87,6 +104,21 @@ export type RouteRoadSpec = {
    * the road's banking (`RouteRoad.bank`).
    */
   surfaceAt?: (x: number, z: number) => number | null;
+  /**
+   * Open roads whose `surfaceAt` leaves the ends to the builder (junction
+   * mouths): ease each free end run up to this long (m) from the junction's
+   * level onto the pinned surface (a Hermite matching the surface's grade),
+   * so there is no step where the pinning starts.
+   */
+  surfaceEase?: number;
+  /**
+   * The road has a terrain bench of its own (graded in world/terrain, e.g.
+   * Mount Ashcrown's): the traffic network doesn't carve the ground along it
+   * (`RouteRoad.benched`), except over `BENCH_JOIN` m at the open ends where
+   * it meets other roads. Two benched legs of a switchback then don't drag
+   * each other's shoulders down.
+   */
+  benched?: boolean;
   /**
    * Cliff / ledge stretches (true where the road runs on a ledge): grading
    * there is limited to the road bed + `LEDGE_MARGIN`, so a cliff beside the
@@ -126,6 +158,12 @@ export type RouteRoad = {
   provisional?: boolean;
   /** No surface / markings from the road network (see `RoadSection.hidden`). */
   hidden?: boolean;
+  /** Spans (m) inside a tunnel (see `RoadSection.tunnel`): no terrain grading over them. */
+  tunnels?: [number, number][];
+  /** Half width at the start, easing to `half` (see `RoadSection.taperFrom`). */
+  taperFrom?: number;
+  /** Span (m along this road) graded by its own terrain bench, not carved by the traffic network (`RouteRoadSpec.benched`). */
+  benched?: [number, number];
   /** Cross slope per sample (rise per metre to the right of the road's direction); absent = flat. */
   bank?: Float32Array;
   /** Runs (m along this road) ridden on another surface than `surface` (see `RouteRoadSpec.surfaceOverride`). */
@@ -469,6 +507,8 @@ export function buildRouteRoads(
     const parts = spec.sections?.length ? cutSections(spec, road.road, road.marks) : [road.road];
     parts.forEach((r, k) => {
       markLedge(r, spec.ledgeAt, !!spec.sections?.[k]?.ledge);
+      // Carved only where the chain meets other roads (its first / last BENCH_JOIN m).
+      if (spec.benched) r.benched = [k === 0 && !spec.closed ? BENCH_JOIN : -20, k === parts.length - 1 && !spec.closed ? r.length - BENCH_JOIN : r.length + 20];
       markSurfaceRuns(r, spec.surfaceOverride);
     });
     for (const r of parts) {
@@ -674,11 +714,19 @@ function buildRoad(
     }
   }
   // The junction mouth is flat: the parent's level across its carriageway.
+  // The floor gives way to the pin there: a parent below `minElevation` (the
+  // Lido pier off the promenade, the Hollowpine bridge's landing) would
+  // otherwise leave a step at the mouth (world/__tests__/routeInspection.test.ts
+  // checks every route for steps), and the ease off the floor is lengthened by
+  // the drop so it stays a gentle grade.
+  const ease = (p: { y: number } | null | undefined) => (p && p.y < minE ? 16 + Math.min(24, (minE - p.y) * 60) : 16);
+  const ea = ease(a);
+  const eb = ease(b);
   for (let i = 0; i < count; i += 1) {
     const s = i * ROAD_STEP;
-    if (a) ys[i] += (a.y - ys[i]) * (1 - smoothstep(10, 16, s));
-    if (b) ys[i] += (b.y - ys[i]) * (1 - smoothstep(10, 16, length - s));
     ys[i] = Math.max(minE, ys[i]);
+    if (a) ys[i] += (a.y - ys[i]) * (1 - smoothstep(10, ea, s));
+    if (b) ys[i] += (b.y - ys[i]) * (1 - smoothstep(10, eb, length - s));
   }
   const bank = pinSurface(spec, xs, zs, ys, txs, tzs);
   const level = levelOf(spec, xs, zs);
@@ -741,6 +789,35 @@ function buildClosedRoad(spec: RouteRoadSpec, naturalHeight: (x: number, z: numb
   };
   ys = circ(circ(circ(ys)));
   gradeCap(ys, (spec.maxGrade ?? 0.12) * ROAD_STEP, true);
+  if (spec.minAt) {
+    // Clearance (bridge decks): lift, then ramp the neighbours up gently — a
+    // cone from the lifted samples only (the rest of the profile keeps its grades).
+    const cone = new Float32Array(count).fill(-Infinity);
+    let lifted = false;
+    for (let i = 0; i < count; i += 1) {
+      const m = spec.minAt(xs[i], zs[i]);
+      if (m > ys[i]) {
+        cone[i] = m;
+        lifted = true;
+      }
+    }
+    if (lifted) {
+      const rise = (spec.maxGrade ?? 0.12) * 0.55 * ROAD_STEP;
+      for (let pass = 0; pass < 2; pass += 1) {
+        for (let k = 1; k <= count; k += 1) cone[k % count] = Math.max(cone[k % count], cone[k - 1] - rise);
+        for (let k = count - 1; k >= 0; k -= 1) cone[k] = Math.max(cone[k], cone[(k + 1) % count] - rise);
+      }
+      for (let i = 0; i < count; i += 1) ys[i] = Math.max(ys[i], cone[i]);
+      const r3 = 3;
+      const out = new Float32Array(count);
+      for (let i = 0; i < count; i += 1) {
+        let a = 0;
+        for (let k = -r3; k <= r3; k += 1) a += ys[(((i + k) % count) + count) % count];
+        out[i] = a / (2 * r3 + 1);
+      }
+      ys = out;
+    }
+  }
   const bank = pinSurface(spec, xs, zs, ys, txs, tzs);
   const level = levelOf(spec, xs, zs);
   const road: RouteRoad = {
@@ -792,6 +869,7 @@ function cutSections(spec: RouteRoadSpec, road: RouteRoad, marks: number[]): Rou
       bridges: [],
       provisional: sec.provisional ?? spec.provisional,
       hidden: sec.hidden,
+      taperFrom: sec.taperFrom,
       bank: road.bank?.slice(i0, i1 + 1),
       level: road.level?.slice(i0, i1 + 1),
       count,
@@ -806,6 +884,7 @@ function cutSections(spec: RouteRoadSpec, road: RouteRoad, marks: number[]): Rou
     // Hidden sections: a kit's structure carries them (no grading anywhere along them, ends included).
     else if (sec.hidden) part.bridges = [[-20, part.length + 20]];
     else part.bridges = findBridges(spec, xs, zs, ys, naturalHeightRef!); // causeways: only where `waterAt` says (boat channels)
+    if (sec.tunnel) part.tunnels = [[0, part.length]];
     out.push(part);
     i0 = i1;
   });
@@ -831,7 +910,43 @@ function pinSurface(spec: RouteRoadSpec, xs: Float32Array, zs: Float32Array, ys:
     const l = at(xs[i] - rx * 2, zs[i] - rz * 2);
     if (r !== null && l !== null) bank[i] = (r - l) / 4;
   }
+  if (spec.surfaceEase) easeFreeEnds(at, spec.surfaceEase, xs, zs, ys);
   return bank;
+}
+
+/**
+ * `RouteRoadSpec.surfaceEase`: the unpinned runs at either end of an open
+ * road (≤ `maxLen` m) become a Hermite from the junction mouth's level (flat,
+ * the first / last `MOUTH` m kept) to the first pinned sample, matching its grade.
+ */
+function easeFreeEnds(at: (x: number, z: number) => number | null, maxLen: number, xs: Float32Array, zs: Float32Array, ys: Float32Array) {
+  const n = xs.length;
+  const MOUTH = 12;
+  const m = Math.round(MOUTH / ROAD_STEP);
+  const pinned = (i: number) => at(xs[i], zs[i]) !== null;
+  const ease = (mouth: number, j: number, dir: 1 | -1) => {
+    // Samples mouth … j (j pinned), walking in `dir`; slope of the pinned surface at j (per sample).
+    const k = Math.abs(j - mouth);
+    if (k < 2) return;
+    const j2 = j + dir;
+    const slope = j2 >= 0 && j2 < n && pinned(j2) ? ys[j2] - ys[j] : 0;
+    const p0 = ys[mouth];
+    const p1 = ys[j];
+    const m1 = slope * k;
+    for (let t = 1; t < k; t += 1) {
+      const u = t / k;
+      const h01 = -2 * u ** 3 + 3 * u * u;
+      const h11 = u ** 3 - u * u;
+      ys[mouth + dir * t] = p0 + (p1 - p0) * h01 + m1 * h11;
+    }
+  };
+  const lim = Math.round(maxLen / ROAD_STEP);
+  let j = 0;
+  while (j < n && j <= lim && !pinned(j)) j += 1;
+  if (j < n && j <= lim && j > m) ease(m, j, 1);
+  j = n - 1;
+  while (j >= 0 && n - 1 - j <= lim && !pinned(j)) j -= 1;
+  if (j >= 0 && n - 1 - j <= lim && n - 1 - j > m) ease(n - 1 - m, j, -1);
 }
 
 /** `spec.levelAt` per sample (NaN where null), or undefined. */

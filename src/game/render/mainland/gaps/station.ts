@@ -4,6 +4,7 @@ import { at, mergeParts, paint, textGeometry, type Geo } from "../../props/count
 import { pbox, pcyl } from "../../props/kit";
 import type { KitLamp } from "../castle";
 import type { KitBuild, SiteContext } from "../types";
+import { registerBuilding } from "../standalone";
 import { Sink, finishBuild, nightPool, nightQuad, tickPlateau, trs } from "../plateau/common";
 
 /**
@@ -260,6 +261,7 @@ export function buildStation(ctx: SiteContext, spec: StationSpec): StationBuild 
     lo = Math.min(lo, heightAt(q.x, q.z));
   }
   const floor = Math.max(top, lo + 0.2);
+  registerBuilding({ name: `${spec.name} station`, x: bc.x, z: bc.z, w: D, d: BW, yaw: f0.yaw, floor });
   headBuilding(spec.name.toUpperCase(), BW, D, sink, trs(bc.x, floor, bc.z, f0.yaw), floor - lo + 0.3);
   // Forecourt: a paved apron beyond the entrance, bollards, a bike rack, two lamps.
   {

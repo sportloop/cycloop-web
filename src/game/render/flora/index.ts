@@ -9,6 +9,7 @@ import { toonVertexColors } from "../toon";
 import { ROW_SEGMENT } from "../props/vegetation";
 import { createSurfaceSampler } from "../props/surface";
 import { SPECIES_IDS, getSpecies, type Species, type SpeciesId } from "./species";
+import { crownOf, minGap, TreeSpacing } from "./spacing";
 import { addFloraPatch, floraCamUniform, floraLodKey, floraOutlines, windDepthMaterial, type FloraLod } from "./wind";
 
 // ---------------------------------------------------------------------------
@@ -228,6 +229,25 @@ export function addFloraKeepOut(discs: { x: number; z: number; r: number }[]) {
   for (const d of discs) addExclusion(d.x, d.z, d.r, true);
 }
 
+/** Biggest crown radius a scattered tree has (lone broadleaf at its largest scale). */
+const SCATTER_CROWN = 4.2;
+/** Every kit tree registered so far (the dev tree audit checks them; see `kitTreeLog`). */
+const kitTrees = new Map<string, { x: number; z: number; r: number; kit: string }>();
+export const kitTreeLog = () => [...kitTrees.values()];
+
+/**
+ * A kit's own trees (`r` = crown radius, m): scattered trees whose crowns
+ * would cut into one of them are dropped (built instances collapse, later
+ * builds skip them). Kits space their own trees among themselves with
+ * flora/spacing.ts `TreeSpacing`.
+ */
+export function addKitTrees(kit: string, trees: { x: number; z: number; r: number }[]) {
+  for (const t of trees) {
+    kitTrees.set(`${t.x.toFixed(1)},${t.z.toFixed(1)}`, { ...t, kit });
+    addExclusion(t.x, t.z, minGap(t.r, SCATTER_CROWN), false);
+  }
+}
+
 /** Instanced mesh of one LOD level (honours the exclusions). */
 export function levelMesh(level: FloraLevel, list: Placement[]) {
   const mesh = instanced(level.geo, level.material, exclusions.length ? list.filter((p) => !excluded(p.x, p.z, level.tall)) : list, level.shadow);
@@ -341,6 +361,7 @@ export const TREE_SHAPE: Partial<Record<SpeciesId, [number, number, number]>> = 
   cherry: [0.85, 1.12, 0.05],
   apple: [0.9, 1.1, 0.04],
   pine: [0.82, 1.32, 0.035],
+  pineSnow: [0.82, 1.25, 0.03],
   cypress: [0.8, 1.3, 0.03],
   olive: [0.8, 1.12, 0.09],
   palm: [0.9, 1.15, 0.1],
@@ -385,7 +406,11 @@ export function createVegetation(world: World) {
    * Natural variety: per-instance stretch & lean by species, and a patchy
    * tint / hue so neighbouring stands differ slightly in colour.
    */
+  // Crowns never interpenetrate (flora/spacing.ts): first placed keeps its spot.
+  const crowns = new TreeSpacing();
   const add = (id: SpeciesId, x: number, y: number, z: number, s: number, tint = 0.86 + rng() * 0.24, lean = 1) => {
+    const crown = crownOf(id, s);
+    if (crown > 0 && !crowns.claim(x, z, crown)) return false;
     const shape = TREE_SHAPE[id];
     const field = tintField(x / 90, z / 90);
     const hue = Math.max(-1, Math.min(1, hueField(x / 160, z / 160) * 0.7 + (rng() - 0.5) * 1.1));
@@ -402,6 +427,7 @@ export function createVegetation(world: World) {
       lx: (rng() - 0.5) * l,
       lz: (rng() - 0.5) * l,
     });
+    return true;
   };
   // Ground everything on the terrain *as drawn* (the mesh is a coarser
   // triangulation than `heightAt`): lowest drawn point under the footprint,
@@ -806,8 +832,7 @@ export function createVegetation(world: World) {
       if (surface(x, z) < SEA_LEVEL + 1.5) continue;
       const sc = 0.85 + rng() * 0.35;
       const y = groundFor("cherry", x, z, sc);
-      add("cherry", x, y, z, sc);
-      blossomSites.push({ x, y, z, s: sc });
+      if (add("cherry", x, y, z, sc)) blossomSites.push({ x, y, z, s: sc });
     }
   }
 
@@ -821,6 +846,7 @@ export function createVegetation(world: World) {
       if (isOnTrafficCorridor(x, z, 2)) continue;
       if (surface(x, z) < SEA_LEVEL + 1) continue;
       const ps = 0.9 + rng() * 0.25;
+      if (!crowns.claim(x, z, crownOf("palm", ps))) continue;
       bins.palm.push({ x, y: groundFor("palm", x, z, ps), z, s: ps, r: rng() * 6.28, tint: 0.95 + rng() * 0.1, hue: rng() * 2 - 1 });
     }
   }

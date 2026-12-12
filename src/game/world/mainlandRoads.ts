@@ -3,7 +3,6 @@ import {
   CASTLE,
   CAUSEWAY_VIA,
   COURTYARD_R,
-  CRIT_LOOP,
   NODE,
   STRAND,
   TOWN,
@@ -14,7 +13,7 @@ import {
 import { causewayChannelAt, causewayDeckAt, channelHalf, riverAt, riverPoint, RIVER_LENGTH } from "./mainland";
 import { mapToWorld } from "./regions";
 import { NORTH_ROAD, type RouteRoadSpec } from "./routeRoads";
-import { cadenceRoadSpecs, critSurfaceAt } from "./roads/cadence";
+import { CRIT_JUNCTIONS, cadenceRoadSpecs, critRoadSpec } from "./roads/cadence";
 import { featureRoadSpecs, gorgeLedgeAt, gorgeValleyVia, southCoastVia } from "./roads/features";
 import { ashcrownRoadSpecs } from "./roads/ashcrown";
 import { gapsRoadSpecs, lagoonRoadLeadVia } from "./roads/gaps";
@@ -96,10 +95,10 @@ const R = MAINLAND_ROADS;
 
 /** Junction places (world XZ) the routes refer to. */
 export const MAINLAND_JUNCTIONS = {
-  /** West road meets the crit loop (north side of it). */
-  critNorth: M(879, 481),
-  /** Coast road meets the crit loop (south side). */
-  critSouth: M(884, 519),
+  /** West road meets the crit loop (top of the cathedral climb: world/cadenceLayout.ts). */
+  critNorth: CRIT_JUNCTIONS.north,
+  /** Coast road meets the crit loop (on the business district's rollers). */
+  critSouth: CRIT_JUNCTIONS.south,
   /** C: causeway onto Cycloop Island's north road. */
   causewayC: [-95, -1168] as XZ,
   /** C′: lagoon bridge off the north road. */
@@ -192,18 +191,8 @@ export function mainlandRoadSpecs(naturalHeight: (x: number, z: number) => numbe
   const spokes = spokesChain(3 + bLead.length + coastCliffs.length);
 
   return [
-    {
-      id: R.crit,
-      name: "Port Cadence Crit",
-      style: "route",
-      closed: true,
-      via: CRIT_LOOP,
-      // The cobbled pavé on the east street (drawn by the crit kit).
-      surfaceOverride: critSurfaceAt,
-      minElevation: 3,
-      smoothing: 60,
-      waterAt,
-    },
+    // Port Cadence crit: round the Vieux Port, the market, the Old Town and the business district (world/roads/cadence.ts).
+    critRoadSpec(R.crit, waterAt),
     {
       // F → G → V → A → B → C: the Cadence road up to the volcano's foot, west
       // along it to the Hollowpine corner, Saltwind Strand and the causeway.

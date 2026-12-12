@@ -287,3 +287,176 @@ export function tramStop(m: Mesher, glow: Mesher) {
   glow.quad([-1.36, 1.0, 3.5], [-1.36, 1.0, 1.5], [-1.36, 2.4, 1.5], [-1.36, 2.4, 3.5], "#cfe8ff");
   m.box(-1.2, -0.5, 0.3, 0.75, -2.5, 0.5, "#7a4b2a");
 }
+
+// ---------------------------------------------------------------- the square, the market, the harbour light
+
+const STONE = "#e6dccb";
+const STONE_DK = "#c9bca5";
+const WATER = "#6fb6c9";
+const IRON_GREEN = "#2f4a44";
+const GLASS_ROOF = "#cfe3e6";
+
+/** Fountain of the cathedral square (local, ground y 0): a round basin, two tiers, a gilt figure. */
+export function fountain(m: Mesher, glow: Mesher, r: number) {
+  // Steps + rim.
+  m.prism(0, -0.6, 0, r + 1.6, 0.85, 24, STONE_DK);
+  m.prism(0, 0.25, 0, r + 0.6, 0.15, 24, STONE);
+  m.prism(0, 0.4, 0, r, 0.65, 24, STONE, false);
+  // Inner wall of the rim + the water.
+  m.prism(0, 0.4, 0, r - 0.5, 0.65, 24, STONE_DK, false);
+  m.flip(m.pos.length - 24 * 9 * 2);
+  m.prism(0, 0.3, 0, r - 0.5, 0.5, 24, WATER, true);
+  // Column and tiers.
+  m.prism(0, 0.8, 0, 1.1, 1.6, 10, STONE);
+  m.prism(0, 2.4, 0, 3.4, 0.35, 16, STONE, true, 3.0);
+  m.prism(0, 2.75, 0, 2.9, 0.12, 16, WATER, true);
+  m.prism(0, 2.75, 0, 0.6, 1.8, 8, STONE);
+  m.prism(0, 4.5, 0, 1.6, 0.3, 12, STONE, true, 1.3);
+  m.prism(0, 4.8, 0, 0.35, 1.0, 6, STONE);
+  // Gilt figure on top.
+  m.prism(0, 5.8, 0, 0.35, 1.4, 6, GOLD, true, 0.2);
+  m.prism(0, 7.2, 0, 0.22, 0.4, 6, GOLD, true, 0.05);
+  // Water jets (pale, glowing a little at night).
+  for (let k = 0; k < 8; k++) {
+    const a = (k / 8) * Math.PI * 2;
+    const x = Math.cos(a) * (r - 1.6);
+    const z = Math.sin(a) * (r - 1.6);
+    glow.bar([x, 0.8, z], [x * 0.55, 2.2, z * 0.55], 0.12, "#dff3f7");
+  }
+  glow.prism(0, 5.0, 0, 0.12, 0.9, 5, "#e8f7fa", true, 0.02);
+}
+
+/**
+ * Market hall straddling the course (local: hall along Z, length L, width W,
+ * floor y 0 at the road; the street runs through the middle): cast-iron
+ * columns down both sides, arched trusses, a glazed ridge roof, glazed
+ * gable screens above the portals, and market stalls in the aisles.
+ */
+export function marketHall(m: Mesher, glow: Mesher, L: number, W: number, H: number, rng: () => number) {
+  const hw = W / 2;
+  const eave = H - 3;
+  const n = Math.max(4, Math.round(L / 8));
+  const zs: number[] = [];
+  for (let i = 0; i <= n; i++) zs.push(-L / 2 + (L * i) / n);
+  for (const z of zs) {
+    for (const s of [-1, 1]) {
+      const x = s * hw;
+      m.prism(x, 0, z, 0.32, 0.5, 8, IRON_GREEN);
+      m.prism(x, 0.5, z, 0.18, eave - 0.5, 8, IRON_GREEN);
+      m.prism(x, eave - 0.4, z, 0.3, 0.4, 8, IRON_GREEN);
+    }
+    // Arched truss: two rafters + a curved tie (segments).
+    const seg = 10;
+    let prev: V | null = null;
+    for (let k = 0; k <= seg; k++) {
+      const t = k / seg;
+      const x = -hw + W * t;
+      const y = eave + Math.sin(t * Math.PI) * 2.2;
+      const p: V = [x, y, z];
+      if (prev) m.bar(prev, p, 0.22, IRON_GREEN);
+      prev = p;
+    }
+    m.bar([-hw, eave, z], [0, H, z], 0.2, IRON_GREEN);
+    m.bar([0, H, z], [hw, eave, z], 0.2, IRON_GREEN);
+  }
+  // Eave beams + ridge.
+  for (const s of [-1, 1]) m.bar([s * hw, eave, -L / 2], [s * hw, eave, L / 2], 0.3, IRON_GREEN);
+  m.bar([0, H, -L / 2], [0, H, L / 2], 0.3, IRON_GREEN);
+  // Glazed roof (both slopes, a little overhang) + its glazing bars.
+  const o = 0.8;
+  m.quad([hw + o, eave - 0.3, L / 2 + 0.5], [hw + o, eave - 0.3, -L / 2 - 0.5], [0, H + 0.15, -L / 2 - 0.5], [0, H + 0.15, L / 2 + 0.5], GLASS_ROOF);
+  m.quad([-hw - o, eave - 0.3, -L / 2 - 0.5], [-hw - o, eave - 0.3, L / 2 + 0.5], [0, H + 0.15, L / 2 + 0.5], [0, H + 0.15, -L / 2 - 0.5], shade(GLASS_ROOF, 0.9));
+  // Underside (seen from the street: lighter, so the roof reads as glass from below).
+  m.quad([0, H + 0.1, L / 2 + 0.5], [0, H + 0.1, -L / 2 - 0.5], [hw + o, eave - 0.35, -L / 2 - 0.5], [hw + o, eave - 0.35, L / 2 + 0.5], "#e9f3f2");
+  m.quad([0, H + 0.1, -L / 2 - 0.5], [0, H + 0.1, L / 2 + 0.5], [-hw - o, eave - 0.35, L / 2 + 0.5], [-hw - o, eave - 0.35, -L / 2 - 0.5], "#e1ecec");
+  for (let z = -L / 2; z <= L / 2 + 0.01; z += 2.6) {
+    m.bar([hw + o, eave - 0.25, z], [0, H + 0.2, z], 0.06, IRON_GREEN);
+    m.bar([-hw - o, eave - 0.25, z], [0, H + 0.2, z], 0.06, IRON_GREEN);
+  }
+  // Gable screens above the portals (glass in an iron frame), clear of the street below `eave`.
+  for (const s of [-1, 1]) {
+    const z = s * (L / 2);
+    const tri: [V, V, V] = [
+      [-hw, eave, z],
+      [hw, eave, z],
+      [0, H, z],
+    ];
+    if (s > 0) m.tri(tri[0], tri[1], tri[2], GLASS_ROOF);
+    else m.tri(tri[1], tri[0], tri[2], GLASS_ROOF);
+    m.box(-hw, hw, eave - 0.9, eave, z - 0.2, z + 0.2, IRON_GREEN, 0b111111);
+    // Name board over the portal.
+    m.box(-5.5, 5.5, eave + 0.2, eave + 1.5, z - 0.25 * s, z + 0.05 * s, "#1f3a34", 0b111111);
+    m.box(-5.1, 5.1, eave + 0.4, eave + 1.3, z + 0.06 * s, z + 0.1 * s, "#f6e7c4", 0b111111);
+    // Clock in the gable.
+    for (let k = 0; k < 12; k++) {
+      const a0 = (k / 12) * Math.PI * 2;
+      const a1 = ((k + 1) / 12) * Math.PI * 2;
+      const zz = z + s * 0.12;
+      const c = (a: number): V => [Math.cos(a) * 1.1, eave + 1.0 + 0.9 + Math.sin(a) * 1.1, zz];
+      if (s > 0) glow.tri([0, eave + 1.9, zz], c(a0), c(a1), "#fbf3dc");
+      else glow.tri([0, eave + 1.9, zz], c(a1), c(a0), "#fbf3dc");
+    }
+  }
+  // Stalls in both aisles (between the pavement and the columns): counters, produce, striped canopies.
+  const PRODUCE = ["#e2483d", "#f29f2a", "#f6c945", "#6aa84f", "#a64ca6", "#f4f1ea", "#c0392b", "#8fc15a"];
+  for (const s of [-1, 1]) {
+    for (let z = -L / 2 + 4; z < L / 2 - 4; z += 6.5) {
+      const x = s * (hw - 1.6);
+      m.box(x - 0.8, x + 0.8, 0, 0.95, z - 2.4, z + 2.4, "#8a5a36", 0b111111);
+      for (let k = 0; k < 4; k++) m.box(x - 0.65, x + 0.65, 0.95, 1.15, z - 2.2 + k * 1.15, z - 1.2 + k * 1.15, PRODUCE[Math.floor(rng() * PRODUCE.length)], 0b110111);
+      const c = PRODUCE[Math.floor(rng() * 4)];
+      const xi = x - s * 1.2;
+      const xo = x + s * 1.0;
+      if (s > 0) m.quad([xi, 2.6, z - 2.6], [xi, 2.6, z + 2.6], [xo, 3.1, z + 2.6], [xo, 3.1, z - 2.6], c);
+      else m.quad([xi, 2.6, z + 2.6], [xi, 2.6, z - 2.6], [xo, 3.1, z - 2.6], [xo, 3.1, z + 2.6], c);
+      m.bar([xi, 0, z - 2.5], [xi, 2.6, z - 2.5], 0.06, "#5c5f66");
+      m.bar([xi, 0, z + 2.5], [xi, 2.6, z + 2.5], 0.06, "#5c5f66");
+    }
+  }
+  // Hanging lanterns down the hall (glow).
+  // Each hangs on a rod from the roof's underside.
+  for (let z = -L / 2 + 6; z < L / 2; z += 12)
+    for (const x of [-hw + 3, hw - 3]) {
+      glow.prism(x, eave - 1.6, z, 0.3, 0.55, 6, "#ffe2a8", true, 0.18);
+      const roof = eave - 0.35 + (H + 0.1 - (eave - 0.35)) * (1 - Math.abs(x) / (hw + o));
+      m.bar([x, eave - 1.1, z], [x, roof + 0.05, z], 0.04, IRON_GREEN);
+    }
+}
+
+/**
+ * Harbour light (local, ground y 0): a round tower in red and white bands on
+ * a stone plinth, a gallery with a rail, the lantern room (glow) and a cap.
+ * Returns the lantern's height.
+ */
+export function lighthouse(m: Mesher, glow: Mesher, r: number, h: number): number {
+  m.prism(0, -1, 0, r + 1.6, 1.6, 16, STONE_DK);
+  m.prism(0, 0.6, 0, r + 1.2, 0.25, 16, STONE, true);
+  const bands = 6;
+  const top = h - 4;
+  for (let k = 0; k < bands; k++) {
+    const y0 = 0.6 + ((top - 0.6) * k) / bands;
+    const y1 = 0.6 + ((top - 0.6) * (k + 1)) / bands;
+    const r0 = r - (r * 0.32 * k) / bands;
+    const r1 = r - (r * 0.32 * (k + 1)) / bands;
+    m.prism(0, y0, 0, r0, y1 - y0, 16, k % 2 ? "#f4f1ea" : "#d9362b", false, r1);
+  }
+  // Door + two little windows.
+  m.box(-0.6, 0.6, 0.6, 2.8, r - 0.05, r + 0.08, "#2b3a4a", 0b010000);
+  for (const y of [7, 11]) m.box(-0.3, 0.3, y, y + 0.8, r * (1 - 0.32 * (y / top)) - 0.1, r * (1 - 0.32 * (y / top)) + 0.05, DARK, 0b010000);
+  const rt = r * 0.68;
+  // Gallery + rail.
+  m.prism(0, top, 0, rt + 1.0, 0.3, 16, "#3a3f46", true);
+  for (let k = 0; k < 16; k++) {
+    const a = (k / 16) * Math.PI * 2;
+    m.bar([Math.cos(a) * (rt + 0.9), top + 0.3, Math.sin(a) * (rt + 0.9)], [Math.cos(a) * (rt + 0.9), top + 1.3, Math.sin(a) * (rt + 0.9)], 0.06, "#3a3f46");
+    const b = ((k + 1) / 16) * Math.PI * 2;
+    m.bar([Math.cos(a) * (rt + 0.9), top + 1.3, Math.sin(a) * (rt + 0.9)], [Math.cos(b) * (rt + 0.9), top + 1.3, Math.sin(b) * (rt + 0.9)], 0.06, "#3a3f46");
+  }
+  // Lantern room (glazing glows), cap.
+  m.prism(0, top + 0.3, 0, rt * 0.8, 0.5, 12, "#3a3f46", false);
+  glow.prism(0, top + 0.8, 0, rt * 0.78, 1.9, 12, "#fff1c4", false);
+  m.prism(0, top + 2.7, 0, rt * 0.92, 0.25, 12, "#d9362b", true);
+  m.prism(0, top + 2.95, 0, rt * 0.85, 1.4, 12, "#d9362b", true, 0.15);
+  m.prism(0, top + 4.35, 0, 0.12, 0.8, 4, "#3a3f46");
+  return top + 1.75;
+}

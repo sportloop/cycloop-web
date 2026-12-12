@@ -1,24 +1,30 @@
 import * as THREE from "three";
 import { createRng } from "../../../core/math";
-import { bakedMaterial } from "../../props/kit";
+import { bakedGlowMaterial, bakedMaterial } from "../../props/kit";
 import { broadleafTree, palmTree, type TreeGeometry } from "../../props/vegetation";
+import { addKitTrees } from "../../flora";
+import { CROWN } from "../../flora/spacing";
 import { KitBaker, kitLod, meshStats, type KitLamp } from "../castle/common";
 import { buildWindowGlow, type WindowQuad } from "../castle/windows";
 import type { KitSteps } from "../steps";
 import type { KitBuild, SiteContext } from "../types";
 import { Sink, nightFactor, nightPool, tickPlateau, trs } from "../plateau/common";
-import { buildingFar, buildingNear, type LocalLit } from "./buildings";
-import { cathedral, cityLamp, lampRecord, tram, tramStop } from "./landmarks";
+import { CATHEDRAL, FOUNTAIN, MARKET_HALL, cityWaterSD } from "../../../world/cadenceLayout";
+import { buildingFar, buildingNear, type LocalLit, type ScreenQuad } from "./buildings";
+import { cathedral, cityLamp, fountain, lampRecord, marketHall, tram, tramStop } from "./landmarks";
 import { Mesher, type V } from "./mesher";
-import { cityPlanSteps, tileCentre, tileOf, TILE, type CityRoad, type CityPlan } from "./plan";
+import { CITY_ZONE, cityPlanSteps, tileCentre, tileOf, TILE, type CityRoad, type CityPlan, type Street } from "./plan";
+import { emitZebra, type QuadSink } from "../sidewalk";
+import { screenMaterial, screenGeometry } from "./screens";
 
 /**
  * One 500 m tile of Port Cadence's city fabric: the buildings on its lots
  * (near models ↔ impostor boxes swapped per tile), the paving (pavements,
- * side streets, squares), kerbed pavements along the rideable roads, street
- * trees, city lamps (registered for the night light field), the cathedral,
- * the tram line with its catenary and a couple of parked trams, and one
- * night-window overlay. A tile is ~6 draw calls (solid, near | far, detail,
+ * squares, quays), the side streets (ribbons with kerbed pavements), kerbed
+ * pavements along the rideable roads, street trees, city lamps (registered
+ * for the night light field), the landmarks in the tile (cathedral, the
+ * square's fountain, the market hall), the tram lines with their catenary,
+ * the business district's big screens and one night-window overlay. A tile is ~6 draw calls (solid, near | far, detail,
  * glow, windows) so the whole city seen from street level stays well under
  * the ~60 budget.
  */
@@ -34,9 +40,12 @@ export type CityTileSpec = {
 
 export type CityTileBuild = KitBuild & { lamps: KitLamp[] };
 
-const PAVE = ["#d3ccbf", "#5b5f67", "#ddd4c2"];
-const WALK = "#d6cfc2";
+/** Paving by plan kind: 0 pavement, 1 (unused), 2 plaza, 3 quay stone, 4 Old Town paving, 5 a road's pavement. */
+const PAVE = ["#d3ccbf", "#5b5f67", "#ddd4c2", "#d8ccb4", "#dfcdb0", "#d6cfc2"];
+const STREET = "#62666d";
+const LANE = "#a2978a";
 const KERB = "#b5aea2";
+const TACTILE = "#cdb48a";
 const TRACK_BED = "#9a958b";
 const RAIL = "#5c5f66";
 
@@ -69,12 +78,22 @@ export function* cityTileSteps(ctx: SiteContext, spec: CityTileSpec): KitSteps<C
   // --- Buildings.
   const lots = plan.lots.filter((l) => l.tile === spec.tile);
   const mesh = new Mesher();
+  const screens: ScreenQuad[] = [];
+  const screenWorld: { q: [V, V, V, V]; panel: number }[] = [];
   let n = 0;
   for (const l of lots) {
     const lit: LocalLit[] = [];
     const brng = createRng(l.spec.seed);
-    buildingNear(mesh, l.spec, brng, lit);
+    screens.length = 0;
+    buildingNear(mesh, l.spec, brng, lit, screens);
     trs(l.x, l.y, l.z, l.yaw, 0, 0, 1, m4);
+    for (const sq of screens) {
+      const w = sq.q.map((p) => {
+        const v = new THREE.Vector3(...p).applyMatrix4(m4);
+        return [v.x, v.y, v.z] as V;
+      }) as [V, V, V, V];
+      screenWorld.push({ q: w, panel: sq.panel });
+    }
     baker.geo(mesh.geometry(m4), undefined, "near");
     buildingFar(mesh, l.spec, createRng(l.spec.seed + 1));
     baker.geo(mesh.geometry(m4), undefined, "far", bakedMaterial(), false);
@@ -88,17 +107,30 @@ export function* cityTileSteps(ctx: SiteContext, spec: CityTileSpec): KitSteps<C
   }
   yield;
 
-  // --- Paving (pavement / side streets / squares) on the plan's 4 m runs.
+  // --- The hardscape (one surface: pavements, squares, quays, courtyards; plan.hard), the side
+  // streets' carriageways (ribbons in the holes it leaves) and the zebras across the mouths.
   const pave = new Mesher();
   const H = ctx.heightAt;
-  for (const p of plan.paving) {
-    if (p.tile !== spec.tile) continue;
-    const lift = p.kind === 1 ? 0.05 : 0.08;
-    const c = PAVE[p.kind];
-    pave.quad([p.x0, H(p.x0, p.z1) + lift, p.z1], [p.x1, H(p.x1, p.z1) + lift, p.z1], [p.x1, H(p.x1, p.z0) + lift, p.z0], [p.x0, H(p.x0, p.z0) + lift, p.z0], c);
+  {
+    const [tx, tz] = spec.tile.split(",").map(Number);
+    const q = (v: number, up: boolean) => (up ? Math.ceil(v / 4) : Math.floor(v / 4)) * 4;
+    const x0 = Math.max(tx * TILE, q(CITY_ZONE.x0, false));
+    const x1 = Math.min((tx + 1) * TILE, q(CITY_ZONE.x1, true));
+    const z0 = Math.max(tz * TILE, q(CITY_ZONE.z0, false));
+    const z1 = Math.min((tz + 1) * TILE, q(CITY_ZONE.z1, true));
+    if (x1 > x0 && z1 > z0)
+      yield* plan.hard.meshSteps(x0, z0, x1, z1, (a, b, c, colour) => pave.tri(a, b, c, colour), {
+        top: (x, z) => PAVE[plan.pavingAt(x, z)],
+        kerb: KERB,
+        face: KERB,
+        tactile: TACTILE,
+        skirt: KERB,
+      });
   }
-  // Side-street centre dashes are skipped (narrow, visual only); kerbed pavements along the real roads.
-  for (const r of plan.roads) walkRibbons(pave, r, plan, H, inTile);
+  yield;
+  for (const st of plan.streets) streetRibbon(pave, st, plan, inTile);
+  const sink: QuadSink = (a, b, c, d, colour) => pave.quad(a, b, c, d, colour);
+  for (const z of plan.zebras) if (z.tile === spec.tile) emitZebra(z, sink, plan.surfaceAt);
   // Paving goes into both LOD layers (one draw call per tile instead of a separate "solid" mesh).
   const both = (g: THREE.BufferGeometry) => {
     baker.geo(g.clone(), undefined, "near", bakedMaterial(), false);
@@ -116,8 +148,9 @@ export function* cityTileSteps(ctx: SiteContext, spec: CityTileSpec): KitSteps<C
     trs(t.x, t.y - 0.05, t.z, yaw, 0, 0, t.s, m4);
     baker.geo((g.mid ?? g.lo).clone(), m4, "near");
     baker.geo(g.lo.clone(), m4, "far", bakedMaterial(), false);
+    addKitTrees("cadence-city", [{ x: t.x, z: t.z, r: (t.kind === "palm" ? CROWN.palm! : CROWN.broadleaf!) * t.s }]);
     // Tree grate.
-    pave.box(t.x - 0.9, t.x + 0.9, t.y + 0.02, t.y + 0.16, t.z - 0.9, t.z + 0.9, "#6d6a62", 0b000100);
+    pave.box(t.x - 0.9, t.x + 0.9, t.y - 0.12, t.y + 0.03, t.z - 0.9, t.z + 0.9, "#6d6a62", 0b110111);
   }
   if (!pave.isEmpty()) baker.geo(pave.geometry(), undefined, "near", bakedMaterial(), false);
 
@@ -143,9 +176,9 @@ export function* cityTileSteps(ctx: SiteContext, spec: CityTileSpec): KitSteps<C
   // --- Landmarks in this tile.
   const glow = new Mesher();
   const solid = new Mesher();
-  const cat = plan.cathedral;
+  const cat = CATHEDRAL;
   if (inTile(cat.x, cat.z)) {
-    const y = Math.min(H(cat.x + 20, cat.z), H(cat.x, cat.z), H(cat.x - 25, cat.z)) + 0.1;
+    const y = Math.min(H(cat.x + 28, cat.z), H(cat.x, cat.z), H(cat.x - 30, cat.z), H(cat.x, cat.z - 18), H(cat.x, cat.z + 18)) + 0.1;
     const out = cathedral(solid, glow);
     trs(cat.x, y, cat.z, cat.yaw, 0, 0, 1, m4);
     both(solid.geometry(m4));
@@ -154,8 +187,47 @@ export function* cityTileSteps(ctx: SiteContext, spec: CityTileSpec): KitSteps<C
     const s = Math.sin(cat.yaw);
     for (const w of out.windows) windows.push({ ...w, x: cat.x + w.x * c + w.z * s, y: y + w.y, z: cat.z - w.x * s + w.z * c, yaw: cat.yaw + w.yaw, seed: 0.5 });
     // Floodlights on the front at night (pools on the square).
-    lamps.push({ id: "cadence-floodlight", x: cat.x + 40, y: y, z: cat.z, yaw: 0, head: { x: cat.x + 36, y: y + 14, z: cat.z }, range: 46, intensity: 2.4 });
-    lamps.push({ id: "cadence-floodlight", x: cat.x - 19, y: y, z: cat.z - 18, yaw: 0, head: { x: cat.x - 14, y: y + 44, z: cat.z - 12 }, range: 40, intensity: 2.0 });
+    const fx = cat.x + Math.sin(cat.yaw) * 40;
+    const fz = cat.z + Math.cos(cat.yaw) * 40;
+    lamps.push({ id: "cadence-floodlight", x: fx, y: y, z: fz, yaw: 0, head: { x: cat.x + Math.sin(cat.yaw) * 36, y: y + 14, z: cat.z + Math.cos(cat.yaw) * 36 }, range: 46, intensity: 2.4 });
+  }
+  if (inTile(FOUNTAIN.x, FOUNTAIN.z)) {
+    const y = plan.hard.top(FOUNTAIN.x, FOUNTAIN.z) + 0.03;
+    fountain(solid, glow, FOUNTAIN.r);
+    trs(FOUNTAIN.x, y, FOUNTAIN.z, 0, 0, 0, 1, m4);
+    both(solid.geometry(m4));
+    baker.geo(glow.geometry(m4), undefined, "near", bakedGlowMaterial(), false);
+    lamps.push({ id: "cadence-floodlight", x: FOUNTAIN.x, y, z: FOUNTAIN.z, yaw: 0, head: { x: FOUNTAIN.x, y: y + 6, z: FOUNTAIN.z }, range: 22, intensity: 1.6 });
+  }
+  {
+    const [a, b] = [MARKET_HALL.a, MARKET_HALL.b];
+    const cx = (a[0] + b[0]) / 2;
+    const cz = (a[1] + b[1]) / 2;
+    if (inTile(cx, cz)) {
+      const len = Math.hypot(b[0] - a[0], b[1] - a[1]);
+      // Floor level: the course's level along the hall (the street runs through the middle).
+      const crit = plan.roads.find((r) => r.id === "cadence-crit");
+      let y = H(cx, cz);
+      if (crit) {
+        let best = Infinity;
+        for (let i = 0; i < crit.xs.length; i++) {
+          const d = (crit.xs[i] - cx) ** 2 + (crit.zs[i] - cz) ** 2;
+          if (d < best) {
+            best = d;
+            y = crit.ys[i];
+          }
+        }
+      }
+      marketHall(solid, glow, len, MARKET_HALL.w, MARKET_HALL.h, rng);
+      trs(cx, y + 0.12, cz, Math.atan2(b[0] - a[0], b[1] - a[1]), 0, 0, 1, m4);
+      both(solid.geometry(m4));
+      baker.geo(glow.geometry(m4), undefined, "near", bakedGlowMaterial(), false);
+      for (let k = -1; k <= 1; k++) {
+        const x = cx + ((b[0] - a[0]) / len) * k * len * 0.3;
+        const z = cz + ((b[1] - a[1]) / len) * k * len * 0.3;
+        lamps.push({ id: "cadence-floodlight", x, y, z, yaw: 0, head: { x, y: y + 7, z }, range: 20, intensity: 1.8 });
+      }
+    }
   }
   yield* tramLines(plan, H, inTile, baker, rng);
   yield;
@@ -163,6 +235,12 @@ export function* cityTileSteps(ctx: SiteContext, spec: CityTileSpec): KitSteps<C
   // --- Assemble.
   const built = yield* baker.buildSteps(`cadence-city:${spec.tile}`);
   const root = built.root;
+  // Big screens (one textured draw call per tile that has any).
+  if (screenWorld.length) {
+    const sm = new THREE.Mesh(screenGeometry(screenWorld), screenMaterial());
+    sm.name = "cadence-screens";
+    root.add(sm);
+  }
   const win = buildWindowGlow(windows, `cadence-windows:${spec.tile}`);
   if (win) root.add(win);
   const poolMeshes = pools.isEmpty() ? [] : pools.build(root, false);
@@ -185,6 +263,7 @@ export function* cityTileSteps(ctx: SiteContext, spec: CityTileSpec): KitSteps<C
         const m = o as THREE.Mesh;
         if (m.isMesh) m.geometry.dispose();
       });
+      // (The screen material is shared: never disposed here.)
       ownWin?.dispose();
     },
     stats,
@@ -198,48 +277,46 @@ function hashKey(s: string) {
   return h >>> 0;
 }
 
-/** Kerbed pavements both sides of a real road (gaps where another carriageway crosses). */
-function walkRibbons(m: Mesher, r: CityRoad, plan: CityPlan, H: (x: number, z: number) => number, inTile: (x: number, z: number) => boolean) {
-  const n = r.xs.length;
-  const a = r.half + 0.25;
-  const b = r.half + r.walk;
-  const step = 2;
-  for (let k = 0; k + step < n; k += step) {
-    const k1 = Math.min(n - 1, k + step);
-    const mx = (r.xs[k] + r.xs[k1]) / 2;
-    const mz = (r.zs[k] + r.zs[k1]) / 2;
-    if (!inTile(mx, mz)) continue;
-    const t0 = tangent(r, k);
-    const t1 = tangent(r, k1);
-    for (const side of [1, -1]) {
-      const n0x = -t0[1] * side;
-      const n0z = t0[0] * side;
-      const n1x = -t1[1] * side;
-      const n1z = t1[0] * side;
-      // Another carriageway here (junction mouth)? Leave the gap.
-      const probe = (o: number) => plan.isRoad(mx + ((n0x + n1x) / 2) * o, mz + ((n0z + n1z) / 2) * o);
-      if (probe(r.half + 1.6) || probe(b - 0.4)) continue;
-      const y0 = r.ys[k];
-      const y1 = r.ys[k1];
-      const ia: V = [r.xs[k] + n0x * a, y0 + 0.16, r.zs[k] + n0z * a];
-      const ib: V = [r.xs[k1] + n1x * a, y1 + 0.16, r.zs[k1] + n1z * a];
-      const ox0 = r.xs[k] + n0x * b;
-      const oz0 = r.zs[k] + n0z * b;
-      const ox1 = r.xs[k1] + n1x * b;
-      const oz1 = r.zs[k1] + n1z * b;
-      const oa: V = [ox0, Math.max(y0 + 0.02, H(ox0, oz0) + 0.1), oz0];
-      const ob: V = [ox1, Math.max(y1 + 0.02, H(ox1, oz1) + 0.1), oz1];
-      const ka: V = [ia[0], y0 + 0.03, ia[2]];
-      const kb: V = [ib[0], y1 + 0.03, ib[2]];
-      if (side > 0) {
-        // Right of travel: inner → outer is +normal.
-        m.quad(ib, ia, oa, ob, WALK);
-        m.quad(kb, ka, ia, ib, KERB);
-      } else {
-        m.quad(ia, ib, ob, oa, WALK);
-        m.quad(ka, kb, ib, ia, KERB);
-      }
-    }
+
+/**
+ * A side street's carriageway (asphalt; Old Town lanes in setts), following
+ * the ground; at a mouth it runs on through the road's pavement to the road's
+ * edge at the road's level (a touch wider there, tucked under the pavements'
+ * dropped ends). Its pavements are planned with the rest (plan.walks).
+ */
+function streetRibbon(m: Mesher, st: Street, plan: CityPlan, inTile: (x: number, z: number) => boolean) {
+  const P = st.pts;
+  const n = P.length;
+  if (n < 2) return;
+  const tan = (k: number): [number, number] => {
+    const a = P[Math.max(0, k - 1)];
+    const b = P[Math.min(n - 1, k + 1)];
+    const l = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1;
+    return [(b[0] - a[0]) / l, (b[1] - a[1]) / l];
+  };
+  const col = st.district === "old" ? LANE : STREET;
+  /** Half-width at point k: widened by 0.35 m near a mouth. */
+  const halfAt = (k: number) => {
+    let w = 0;
+    for (const mo of st.mouths) if (mo) w = Math.max(w, 1 - Math.min(1, Math.max(0, (Math.hypot(P[k][0] - mo.x, P[k][1] - mo.z) - 9) / 3)));
+    // Tucked under the hardscape's kerb (its line is STREET_KERB past the half width).
+    return st.half + 0.25 + 0.35 * w;
+  };
+  for (let k = 0; k + 1 < n; k++) {
+    const [ax, az] = P[k];
+    const [bx, bz] = P[k + 1];
+    if (!inTile((ax + bx) / 2, (az + bz) / 2)) continue;
+    const ta = tan(k);
+    const tb = tan(k + 1);
+    const pt = (x: number, z: number, t: [number, number], o: number): V => {
+      const px = x - t[1] * o;
+      const pz = z + t[0] * o;
+      return [px, plan.streetY(st, px, pz), pz];
+    };
+    const ha = halfAt(k);
+    const hb = halfAt(k + 1);
+    // Carriageway (right of travel is +o).
+    m.quad(pt(ax, az, ta, ha), pt(bx, bz, tb, hb), pt(bx, bz, tb, -hb), pt(ax, az, ta, -ha), col);
   }
 }
 
@@ -283,8 +360,8 @@ function* tramLines(plan: CityPlan, H: (x: number, z: number) => number, inTile:
       const p = (kk: number, t: [number, number], o: number): [number, number] => [r.xs[kk] - t[1] * line.side * o, r.zs[kk] + t[0] * line.side * o];
       const mid = p(k + 1, tangent(r, k + 1), off);
       if (!inTile(mid[0], mid[1])) continue;
-      // Skip where the track would cross another carriageway.
-      if (plan.isRoad(mid[0], mid[1])) continue;
+      // Skip where the track would cross another carriageway or run over water (bridges carry the road only).
+      if (plan.isRoad(mid[0], mid[1]) || cityWaterSD(mid[0], mid[1]) < 6) continue;
       const y0 = r.ys[k] + 0.17;
       const y1 = r.ys[k1] + 0.17;
       const strip = (o0: number, o1: number, dy: number, c: string) => {
@@ -292,7 +369,8 @@ function* tramLines(plan: CityPlan, H: (x: number, z: number) => number, inTile:
         const a1 = p(k, t0, off + o1);
         const b0 = p(k1, t1, off + o0);
         const b1 = p(k1, t1, off + o1);
-        const q = (xz: [number, number], y: number): V => [xz[0], y + dy, xz[1]];
+        // On the pavement's top (the hardscape), a touch over it.
+        const q = (xz: [number, number], _y: number): V => [xz[0], plan.hard.top(xz[0], xz[1]) + 0.02 + dy, xz[1]];
         if (line.side > 0) m.quad(q(b0, y1), q(a0, y0), q(a1, y0), q(b1, y1), c);
         else m.quad(q(a0, y0), q(b0, y1), q(b1, y1), q(a1, y0), c);
       };
@@ -339,7 +417,7 @@ function* tramLines(plan: CityPlan, H: (x: number, z: number) => number, inTile:
       else tramStop(veh, glow);
       // The stop's shelter back (−X) faces away from the track.
       const ry = kind === "stop" ? yaw + (line.side < 0 ? Math.PI : 0) : yaw;
-      trs(x, Math.max(r.ys[k] + 0.17, H(x, z) + 0.05), z, ry, 0, 0, 1, m4);
+      trs(x, plan.hard.top(x, z) + 0.02, z, ry, 0, 0, 1, m4);
       baker.geo(veh.geometry(m4), undefined, "near");
       if (!glow.isEmpty()) baker.geo(glow.geometry(m4), undefined, "near", bakedMaterial(), false);
     }

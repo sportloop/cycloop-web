@@ -1,4 +1,5 @@
 import * as THREE from "three";
+import { postBehind } from "./post";
 import type { BoardTone, ChevronBoard, DirectionSign, KmStone, PlaceBoard, SignagePlan, SignItem, WarningSign } from "../../../world/signage";
 import { signageStrings } from "../../../world/signage";
 import { runSteps, type KitSteps } from "../steps";
@@ -109,7 +110,17 @@ function rectShape(x0: number, y0: number, x1: number, y1: number) {
 // Sign builders (local frame: +Z faces the riders, +X = their right, y = ground)
 // ---------------------------------------------------------------------------
 
-type Ctx = { mesher: Mesher; atlas: SignAtlas };
+type Ctx = {
+  mesher: Mesher;
+  atlas: SignAtlas;
+  /**
+   * `local` moved up / down so its origin sits on the lowest drawn ground under
+   * its posts (local X offsets): a post stepped out from the item's spot (a
+   * fingerpost's overhang, a place board's legs) stood on the spot's height and
+   * floated off embankments (dev/propAudit.ts).
+   */
+  seat: (local: THREE.Matrix4, posts: number[]) => THREE.Matrix4;
+};
 
 function textW(atlas: SignAtlas, s: string, h: number) {
   const r = atlas.text(s);
@@ -144,8 +155,10 @@ function directionSign(c: Ctx, base: THREE.Matrix4, it: DirectionSign) {
   const maxX = Math.max(...lays.map((l) => l.x1));
   // Keep the boards off the road: the post steps out by the overhang toward it.
   const shift = it.side > 0 ? Math.max(0, -minX - 0.3) : -Math.max(0, maxX - 0.3);
-  const local = new THREE.Matrix4().multiplyMatrices(base, new THREE.Matrix4().makeTranslation(shift, 0, 0));
+  const local = c.seat(new THREE.Matrix4().multiplyMatrices(base, new THREE.Matrix4().makeTranslation(shift, 0, 0)), [0]);
   const total = lays.reduce((s, l) => s + l.h + 0.07, 0);
+  // Plate back (0.04 slab) clear of the post (r 0.055) and its clamp bands (0.12 deep).
+  const PLATE_Z = 0.04 - postBehind(0, 0.06);
   let top = 1.7 + total;
   c.mesher.solid(post(0.055, top + 0.12), SIGN_COLORS.post, local);
   c.mesher.solid(cached("cap", () => new THREE.SphereGeometry(0.07, 8, 5)), SIGN_COLORS.post, at(local, 0, top + 0.12, 0));
@@ -154,7 +167,7 @@ function directionSign(c: Ctx, base: THREE.Matrix4, it: DirectionSign) {
     const tone = TONES[b.tone];
     const cy = top - l.h / 2;
     top -= l.h + 0.07;
-    const m = at(local, 0, cy, 0.075).clone();
+    const m = at(local, 0, cy, PLATE_Z).clone();
     const hh = l.h / 2;
     const bw = 0.05; // border
     const pt = l.kind === "rect" ? 0 : l.h * 0.42;
@@ -184,7 +197,7 @@ function directionSign(c: Ctx, base: THREE.Matrix4, it: DirectionSign) {
     }
     plate(c.mesher, m, outer, inner, tone.ink, tone.face);
     // Bolted to the post: two clamp bands.
-    for (const dy of [-hh * 0.5, hh * 0.5]) c.mesher.solid(box(0.16, 0.05, 0.16), SIGN_COLORS.post, at(local, 0, cy + dy, 0));
+    for (const dy of [-hh * 0.5, hh * 0.5]) c.mesher.solid(box(0.16, 0.05, 0.12), SIGN_COLORS.post, at(local, 0, cy + dy, 0));
     // Text: name left, km right; the point side gets the extra room.
     const leftEdge = l.x0 + pad + (l.kind === "left" ? pt : 0);
     const rightEdge = l.x1 - pad - (l.kind === "right" ? pt : 0);
@@ -230,8 +243,8 @@ function placeBoard(c: Ctx, base: THREE.Matrix4, it: PlaceBoard) {
   const y0 = 1.45;
   const cy = y0 + bh / 2;
   // Stand clear of the road by half the board.
-  const local = new THREE.Matrix4().multiplyMatrices(base, new THREE.Matrix4().makeTranslation((it.side * bw) / 2 - it.side * 0.3, 0, 0));
-  for (const s of [-1, 1]) c.mesher.solid(post(0.05, cy + bh / 2 + 0.05), SIGN_COLORS.post, at(local, s * (bw / 2 - 0.22), 0, -0.05));
+  const local = c.seat(new THREE.Matrix4().multiplyMatrices(base, new THREE.Matrix4().makeTranslation((it.side * bw) / 2 - it.side * 0.3, 0, 0)), [-(bw / 2 - 0.22), bw / 2 - 0.22]);
+  for (const s of [-1, 1]) c.mesher.solid(post(0.05, cy + bh / 2 + 0.05), SIGN_COLORS.post, at(local, s * (bw / 2 - 0.22), 0, postBehind(-0.04, 0.05)));
   const m = at(local, 0, cy, 0.0).clone();
   const b = 0.09;
   plate(c.mesher, m, rectShape(-bw / 2, -bh / 2, bw / 2, bh / 2), rectShape(-bw / 2 + b, -bh / 2 + b, bw / 2 - b, bh / 2 - b), SIGN_COLORS.red, SIGN_COLORS.white);
@@ -257,7 +270,7 @@ function warningSign(c: Ctx, base: THREE.Matrix4, it: WarningSign) {
   const plateH = it.plate ? 0.42 : 0;
   const bottom = cy - side / Math.sqrt(3) / 2;
   const local = new THREE.Matrix4().multiplyMatrices(base, new THREE.Matrix4().makeTranslation(it.side * 0.3, 0, 0));
-  c.mesher.solid(post(0.05, cy + 0.2), SIGN_COLORS.post, at(local, 0, 0, -0.05));
+  c.mesher.solid(post(0.05, cy + 0.2), SIGN_COLORS.post, at(local, 0, 0, postBehind(-0.04, 0.05)));
   const m = at(local, 0, 0, 0.0).clone();
   plate(c.mesher, m, triangle(side, cy), triangle(side * 0.74, cy), SIGN_COLORS.red, SIGN_COLORS.white);
   const icon = c.atlas.icon(HAZARD_ICON[it.hazard]);
@@ -280,7 +293,7 @@ function chevron(c: Ctx, base: THREE.Matrix4, it: ChevronBoard) {
   const w = 1.5;
   const h = 0.8;
   const cy = 1.3;
-  c.mesher.solid(post(0.045, cy), SIGN_COLORS.post, base);
+  c.mesher.solid(post(0.045, cy), SIGN_COLORS.post, at(base, 0, 0, postBehind(-0.02, 0.045)));
   c.mesher.solid(box(w, h, 0.04), SIGN_COLORS.back, at(base, 0, cy, 0));
   const face = cached("chevface", () => new THREE.PlaneGeometry(w - 0.02, h - 0.02));
   c.mesher.solid(face, SIGN_COLORS.red, at(base, 0, cy, 0.022));
@@ -311,7 +324,17 @@ export function* signageSteps(ctx: SiteContext, plan: SignagePlan, opts: Signage
   yield;
   yield* atlas.drawSteps();
   const mesher = new Mesher();
-  const c: Ctx = { mesher, atlas };
+  const probe = new THREE.Vector3();
+  const seat = (local: THREE.Matrix4, posts: number[]) => {
+    const o = new THREE.Vector3().setFromMatrixPosition(local);
+    let lo = Infinity;
+    for (const x of posts) {
+      probe.set(x, 0, 0).applyMatrix4(local);
+      lo = Math.min(lo, ctx.heightAt(probe.x, probe.z));
+    }
+    return Number.isFinite(lo) ? new THREE.Matrix4().makeTranslation(0, lo - o.y, 0).multiply(local) : local;
+  };
+  const c: Ctx = { mesher, atlas, seat };
   const base = new THREE.Matrix4();
   const q = new THREE.Quaternion();
   const one = new THREE.Vector3(1, 1, 1);

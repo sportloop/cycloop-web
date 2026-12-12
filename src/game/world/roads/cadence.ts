@@ -1,7 +1,7 @@
 import { clamp, lerp, smoothstep } from "../../core/math";
 import { getPads } from "../mainland";
-import { CRIT_CORNERS, STADIUM, type XZ } from "../mainlandLayout";
-import { mapToWorld } from "../regions";
+import { CRIT_COURSE, CRIT_JUNCTIONS, CRIT_LOOP, cityWaterSD } from "../cadenceLayout";
+import { STADIUM, type XZ } from "../mainlandLayout";
 import type { RouteRoadSpec, SurfaceKind } from "../routeRoads";
 import { DOCKS, HARBOUR_HILL, HILL_SOUTH, MARINA_MOUTH, QUAY_Y, SEA_WALL, cadenceWaterAt } from "../terrain/cadence";
 
@@ -10,11 +10,11 @@ import { DOCKS, HARBOUR_HILL, HILL_SOUTH, MARINA_MOUTH, QUAY_Y, SEA_WALL, cadenc
  * in world/mainlandRoads.ts). The crit circuit itself is the mainland's
  * `cadence-crit` loop (its shape: `CRIT_CORNERS` in mainlandLayout.ts).
  *
- * Road graph (every junction a crossroads — even degree):
- *  - J_N (crit north): west road out × Cathedral Boulevard in.
- *  - J_S (crit south): coast road out × Cathedral Boulevard in.
- *  - J_H (crit north-east): Harbour Hill road out × Rue du Port in.
- *  - J_G (crit south-east): Stadium Boulevard (end of the harbour road) out × Rue du Port in.
+ * Road graph (every junction a crossroads — even degree; places: world/cadenceLayout.ts):
+ *  - J_N (top of the cathedral climb): west road out × Cathedral Boulevard in.
+ *  - J_S (on the rollers): coast road out × Cathedral Boulevard in.
+ *  - J_H (market square, foot of the climb): Harbour Hill road out × Rue du Port in.
+ *  - J_G (before the flag turn): Stadium Boulevard (end of the harbour road) out × Rue du Port in.
  *  - Y2 / Y (promenade): the velodrome loop (in at Y2, out at Y) west × the Lido pier east.
  *
  * - Harbour road (chain J_H → J_G): up Harbour Hill's switchbacks to the
@@ -48,25 +48,23 @@ export const CADENCE_ROADS = {
 } as const;
 const R = CADENCE_ROADS;
 
-const CRIT_N = CRIT_CORNERS[0][1];
-const CRIT_S = CRIT_CORNERS[6][1];
 /** Promenade centreline (x), just inside the sea wall. */
 export const PROMENADE_X = SEA_WALL.x - 34;
 
 /** Junction places (world XZ). */
 export const CADENCE_JUNCTIONS = {
   /** Same places as MAINLAND_JUNCTIONS.critNorth / critSouth (the west and coast roads tee in there). */
-  north: mapToWorld(879, 481) as XZ,
-  south: mapToWorld(884, 519) as XZ,
-  hill: [9060, CRIT_N] as XZ,
-  stadium: [9060, CRIT_S] as XZ,
+  north: CRIT_JUNCTIONS.north,
+  south: CRIT_JUNCTIONS.south,
+  hill: CRIT_JUNCTIONS.hill,
+  stadium: CRIT_JUNCTIONS.stadium,
   /** Velodrome loop leaves the promenade (Y2) / rejoins it (Y). */
   velodromeIn: [PROMENADE_X, -6930] as XZ,
   velodromeOut: [PROMENADE_X, -6866] as XZ,
   /** Viewpoint at the top of Harbour Hill. */
   summit: [HARBOUR_HILL.x + 6, HARBOUR_HILL.z + 30] as XZ,
-  /** Start / finish of the crit (north street, east of the west road). */
-  critFinish: [9010, CRIT_N] as XZ,
+  /** Start / finish of the crit (on the Vieux Port's quay). */
+  critFinish: CRIT_JUNCTIONS.finish,
   /** Middle of the promenade (Harbour Hill's start / finish). */
   promenade: [PROMENADE_X, -7560] as XZ,
 };
@@ -263,19 +261,57 @@ export function velodromeSurfaceAt(x: number, z: number): number | null {
 }
 
 /**
- * The crit's cobbled pavé: the east street (corner B → C of `CRIT_CORNERS`),
- * clear of the corners. The crit kit draws it; the loop rides it as cobbles.
+ * The cathedral climb's brick paving: the course from the hill's foot to the
+ * square (corner 4 → 5 of `CRIT_COURSE`, `t` 0.3 → 0.86 of the way). The
+ * crit kit draws it; the loop rides it as cobbles.
  */
-export const CRIT_PAVE: [XZ, XZ] = [
-  [CRIT_CORNERS[1][0], CRIT_CORNERS[1][1] + 26],
-  [CRIT_CORNERS[2][0], CRIT_CORNERS[2][1] - 22],
-];
+export const CRIT_BRICK: [XZ, XZ] = (() => {
+  const [ax, az] = CRIT_COURSE[4];
+  const [bx, bz] = CRIT_COURSE[5];
+  const at = (t: number): XZ => [ax + (bx - ax) * t, az + (bz - az) * t];
+  return [at(0.3), at(0.86)];
+})();
 
-/** The crit loop's surface override (`RouteRoadSpec.surfaceOverride`): cobbles on the pavé. */
+/** The crit loop's surface override (`RouteRoadSpec.surfaceOverride`): brick (cobbles) on the climb. */
 export function critSurfaceAt(x: number, z: number): SurfaceKind | null {
-  const [a, b] = CRIT_PAVE;
-  if (Math.abs(x - a[0]) > 8) return null;
-  return z >= Math.min(a[1], b[1]) && z <= Math.max(a[1], b[1]) ? "cobble" : null;
+  const [a, b] = CRIT_BRICK;
+  const dx = b[0] - a[0];
+  const dz = b[1] - a[1];
+  const L2 = dx * dx + dz * dz;
+  const t = ((x - a[0]) * dx + (z - a[1]) * dz) / L2;
+  if (t < 0 || t > 1) return null;
+  const d = Math.abs((x - a[0]) * -dz + (z - a[1]) * dx) / Math.sqrt(L2);
+  return d < 8 ? "cobble" : null;
+}
+
+/** City water under a road (canal, Vieux Port): level 0, or null on dry ground. */
+export function cityWaterAt(x: number, z: number): number | null {
+  return cityWaterSD(x, z) < 3 ? 0 : null;
+}
+
+/** Deck level over the canal (the streets cross it on bridges at quay level + a hump). */
+export function canalDeckAt(x: number, z: number): number {
+  const d = cityWaterSD(x, z);
+  return d < 8 ? 4.6 + 0.5 * (1 - smoothstep(-10, 8, d)) : -Infinity;
+}
+
+/** The crit loop's spec (registered in world/mainlandRoads.ts). */
+export function critRoadSpec(id: string, waterAt: (x: number, z: number) => number | null): RouteRoadSpec {
+  return {
+    id,
+    name: "Port Cadence Crit",
+    style: "route",
+    closed: true,
+    via: CRIT_LOOP,
+    // The cathedral climb's brick (drawn by the crit kit).
+    surfaceOverride: critSurfaceAt,
+    minElevation: 3.6,
+    minAt: canalDeckAt,
+    // Short smoothing: the climb keeps its kick, the rollers their shape.
+    smoothing: 26,
+    maxGrade: 0.1,
+    waterAt: (x, z) => waterAt(x, z) ?? cityWaterAt(x, z),
+  };
 }
 
 /**
@@ -357,7 +393,12 @@ export function cadenceRoadSpecs(): RouteRoadSpec[] {
   const bridgeEnd: XZ = [P, MARINA_MOUTH.z1 + 34];
   const promEnd: XZ = [P - 4, -6640];
   const harbourVia: XZ[] = [
-    [9062, CRIT_N - 70],
+    // North out of the market square, round the Old Town's north-east foot.
+    [J.hill[0] - 6, J.hill[1] - 90],
+    [9230, -7700],
+    [9150, -7840],
+    [9080, -7960],
+    [9062, -8013],
     [9120, -8140],
     [9330, -8195],
     // Switchbacks up the south face (legs across the slope, hairpins at the ends).
@@ -386,8 +427,8 @@ export function cadenceRoadSpecs(): RouteRoadSpec[] {
     [10000, -6530],
     [9700, -6540],
     [9400, -6640],
-    [9200, -6800],
-    [9085, -6960],
+    [9396, -6860],
+    [J.stadium[0] + 4, -7050],
   ];
 
   // --- Velodrome loop: Y2 → Velodrome Avenue → entry tunnel → 1¾ laps → exit tunnel → Y.
@@ -418,17 +459,21 @@ export function cadenceRoadSpecs(): RouteRoadSpec[] {
       style: "route",
       from: { edge: "cadence-crit", at: J.north },
       to: { edge: "cadence-crit", at: J.south },
+      // From the top of the climb past the square, straight down the Old Town's south-east flank, over the canal.
       via: [
-        [8856, -7860],
-        [8848, -7700],
-        [8833, -7500],
-        [8860, -7330],
-        [8925, -7200],
-        [8966, -7120],
+        [J.north[0] + 8, J.north[1] + 50],
+        [8950, -7540],
+        [8972, -7440],
+        [8994, -7350],
+        [9010, -7262],
+        [9022, -7210],
       ],
-      minElevation: 3,
-      maxGrade: 0.06,
-      smoothing: 80,
+      minElevation: 3.6,
+      minAt: canalDeckAt,
+      waterAt: cityWaterAt,
+      maxGrade: 0.09,
+      smoothing: 40,
+      lead: 10,
     },
     {
       id: R.ruePort,
@@ -436,16 +481,20 @@ export function cadenceRoadSpecs(): RouteRoadSpec[] {
       style: "lane",
       from: { edge: "cadence-crit", at: J.hill },
       to: { edge: "cadence-crit", at: J.stadium },
+      // South from the market square through the harbour quarter, over the canal to the rollers.
       via: [
-        [9060, -7870],
-        [9070, -7700],
-        [9090, -7500],
-        [9085, -7300],
-        [9062, -7130],
+        [J.hill[0] + 10, J.hill[1] + 60],
+        [9312, -7420],
+        [9338, -7340],
+        [9360, -7258],
+        [9372, -7215],
       ],
-      minElevation: 3,
-      maxGrade: 0.06,
-      smoothing: 80,
+      minElevation: 3.6,
+      minAt: canalDeckAt,
+      waterAt: cityWaterAt,
+      maxGrade: 0.08,
+      smoothing: 40,
+      lead: 10,
     },
     {
       id: R.harbour,
@@ -511,4 +560,5 @@ export function cadenceRoadSpecs(): RouteRoadSpec[] {
 }
 
 /** Docks, hill and stadium constants re-exported for the kit. */
+export { CRIT_JUNCTIONS };
 export { DOCKS, HARBOUR_HILL, MARINA_MOUTH, SEA_WALL, QUAY_Y, cadenceWaterAt };

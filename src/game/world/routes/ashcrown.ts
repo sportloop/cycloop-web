@@ -127,7 +127,7 @@ export function ashcrownRoutes(): RouteDefinition[] {
       id: ID.ascent,
       name: "Ashcrown Ascent",
       description:
-        "The big one: up the river valley to the foot of Mount Ashcrown and 16 km of hairpins to the summit plateau at 1,440 m — across the lava, two stacks of hairpins, round the north face — then down the steep back road through the forest to Wildfoot and home along the foot.",
+        "The big one: up the river valley to the foot of Mount Ashcrown and 17 km to the summit plateau at 1,440 m — olive groves, the torrent gorge under the Ashfall Force, the lava cutting, six forest hairpins, the alpine meadow, the Ridge Tunnel out into the snow, the north balcony over the Ravine Arch, and the Wall — then down the snow bowl and the west-face cliff to Wildfoot and home along the foot.",
       path: ascent,
       oppositeId: ID.ascentReverse,
       segments: segments(false, {
@@ -139,7 +139,7 @@ export function ashcrownRoutes(): RouteDefinition[] {
       id: ID.ascentReverse,
       name: "Ashcrown Ascent Reverse",
       description:
-        "Ashcrown the hard way: west along the foot to Wildfoot, then 12 km straight up the back road — narrow, steep, two ladders of hairpins through forest and scree — to the crater rim, and the long descent of the main climb.",
+        "Ashcrown the hard way: west along the foot to Wildfoot, then 15 km up the back road — long forest sweepers, six cliff hairpins, the snow bowl — to the crater rim, and the long descent of the main climb through the tunnel, the gorge and the orchards.",
       path: (roads) => mirrorLegs(ascent(roads)),
       oppositeId: ID.ascent,
       reverse: true,
@@ -156,7 +156,7 @@ export function ashcrownRoutes(): RouteDefinition[] {
       id: ID.loop,
       name: "Ashcrown Loop",
       description:
-        "Just the mountain: from the foot road up the main climb's 19 hairpins to the summit plateau, down the back road's 18 to Wildfoot and home along the foot.",
+        "Just the mountain: from the foot road up the main climb in eight acts — orchards, torrent gorge, lava cutting, forest hairpins, meadow, Ridge Tunnel, north balcony, the Wall — to the summit plateau, down the west face to Wildfoot and home along the foot.",
       path: loop,
       oppositeId: ID.loopReverse,
       segments: segments(false, { id: "cinder-sprint", name: "Cinder Sprint" }),
@@ -165,7 +165,7 @@ export function ashcrownRoutes(): RouteDefinition[] {
       id: ID.loopReverse,
       name: "Ashcrown Loop Reverse",
       description:
-        "The mountain the other way: west along the foot, up the back road's ladders from Wildfoot to the rim, down the main climb.",
+        "The mountain the other way: west along the foot, up the west face from Wildfoot — forest sweepers, the cliff hairpins, the snow bowl — to the rim, and down the main climb.",
       path: (roads) => mirrorLegs(loop(roads)),
       oppositeId: ID.loop,
       reverse: true,

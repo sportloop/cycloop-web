@@ -3,6 +3,10 @@ import * as THREE from "three";
 import { createRng, wrap } from "../../core/math";
 import { SEA_LEVEL, WORLD_SEED, type World } from "../../world/island";
 import { isOnOtherRoad } from "../../world/traffic";
+import { bridgeDeckAt } from "../../world/bridgeDeck";
+import { snowLineAt } from "../../world/snow";
+import { walkableOf } from "../walkable";
+import { ashcrownSnowbankKeepOut } from "../mainland/ashcrown";
 import type { FrameContext, WorldSystem } from "../systems";
 import { createSignAtlas } from "../textures";
 import type { CrowdZone, EventLayout } from "./layout";
@@ -126,33 +130,117 @@ export function dressSpectator(rng: () => number, shirts: string[], item: Item, 
   };
 }
 
-export function layoutSpectators(world: World, layout: EventLayout): { zone: CrowdZone; people: Spectator[] }[] {
+/** Winter kit above (or just under) Ashcrown's snow line: padded jackets, beanies and scarves. */
+const WINTER_JACKETS = ["#e63946", "#1d4ed8", "#ffbe0b", "#2b2d42", "#06d6a0", "#ff7b00", "#8338ec", "#f1f5f9", "#118ab2", "#ef476f"];
+const WINTER_ACCENTS = ["#e63946", "#ffd60a", "#f8fafc", "#1d4ed8", "#2dc653", "#ff7bac", "#111827"];
+/** Metres under the snow line that still dress for the cold. */
+const WINTER_MARGIN = 60;
+
+/** Is a spectator at (x, y, z) dressed for snow? */
+export function isWintry(x: number, y: number, z: number) {
+  return y > snowLineAt(x, z) - WINTER_MARGIN;
+}
+
+/** Override a dress for the cold (own rng draws, after the base look, so the sequence is unchanged elsewhere). */
+function winterize(d: Dress, rng: () => number): Dress {
+  const [hairHat, topBottomShoe, girth, head] = d.look;
+  const hair = hairHat % 8;
+  const item = Math.floor(hairHat / 32);
+  const shoe = Math.floor(topBottomShoe / 16);
+  const top = rng() < 0.65 ? Top.Jacket : Top.Hoodie;
+  // Spikes don't fit under a beanie.
+  const hairStyle = hair === Hair.Spiky ? Hair.Short : hair;
+  return {
+    ...d,
+    shirt: new THREE.Color(WINTER_JACKETS[Math.floor(rng() * WINTER_JACKETS.length)]),
+    accent: new THREE.Color(WINTER_ACCENTS[Math.floor(rng() * WINTER_ACCENTS.length)]),
+    look: [hairStyle + 8 * Hat.Beanie + 32 * item, top + 4 * Bottom.Trousers + 16 * shoe, girth * 1.06, head],
+  };
+}
+
+/** Test hook (kept for callers): the walkable surface is memoised per world in render/walkable.ts. */
+export function resetCrowdGround() {}
+
+/**
+ * Where a spectator stands at (x, z) beside the road at height `roadY`: the
+ * walkable surface there (render/walkable.ts — a town's pavement / square /
+ * quay, else the drawn ground, lowest under the feet so nobody hovers on
+ * convex ground). null: the ground falls away (embankment / cutting edge),
+ * nobody stands there.
+ */
+export function spectatorFloor(world: World, x: number, z: number, roadY: number, _lat?: number, _half?: number): number | null {
+  const W = walkableOf(world);
+  const y = W.floorAt(x, z, 0.2);
+  if (y < roadY - 1.2) return null;
+  if (W.kindAt(x, z) !== "ground") return y;
+  // Too steep to stand (a cutting / cliff edge under the feet).
+  let top = y;
+  for (const [dx, dz] of [
+    [0.2, 0],
+    [-0.2, 0],
+    [0, 0.2],
+    [0, -0.2],
+  ])
+    top = Math.max(top, W.topAt(x + dx, z + dz));
+  if (top - y > 0.3) return null;
+  return y;
+}
+
+export function layoutSpectators(world: World, layout: EventLayout, accept?: (x: number, z: number) => boolean): { zone: CrowdZone; people: Spectator[] }[] {
+  const steps = spectatorSteps(world, layout, accept);
+  for (;;) {
+    const r = steps.next();
+    if (r.done) return r.value;
+  }
+}
+
+/** Candidate spots per slice of `spectatorSteps`. */
+const SPECTATOR_SLICE = 48;
+
+/** `layoutSpectators` in slices (yields every `SPECTATOR_SLICE` candidate spots; same result). */
+export function* spectatorSteps(world: World, layout: EventLayout, accept?: (x: number, z: number) => boolean): Generator<void, { zone: CrowdZone; people: Spectator[] }[]> {
   const route = layout.route;
   const L = route.length;
+  const banks = route.id.startsWith("ashcrown") ? ashcrownSnowbankKeepOut(world) : null;
   const out: { zone: CrowdZone; people: Spectator[] }[] = [];
-  layout.zones.forEach((zone) => {
+  let tick = 0;
+  for (const zone of layout.zones) {
     const rng = createRng(WORLD_SEED + 900 + zone.seed * 31);
     const people: Spectator[] = [];
     const shirts = [...SHIRTS_COMMON, ...(SHIRTS_BY_AREA[zone.area] ?? []), ...(SHIRTS_BY_AREA[zone.area] ?? [])];
     const step = 1 / zone.density;
     for (const side of zone.sides) {
       for (let d = zone.from + rng() * step; d < zone.to; d += step * (0.55 + rng() * 0.9)) {
+        if (++tick % SPECTATOR_SLICE === 0) yield;
         const dd = wrap(d, L);
         if (layout.arches.some((a) => Math.abs(wrap(dd - a + L / 2, L) - L / 2) < 2.6) && rng() < 0.9) continue;
         const s = route.sample(dd);
         // Front rows are denser: bias lateral offset towards the road.
         // Zones are laid out for the loop's 8 m road; narrower lanes pull the crowd in.
         const widen = route.halfWidthAt(dd) - 4;
-        const lat = zone.near + widen + (zone.far - zone.near) * rng() ** 1.6;
+        const u = rng() ** 1.6;
+        let lat = zone.near + widen + (zone.far - zone.near) * u;
+        // On a bridge deck: only on its footway (its top, not the water below), else nobody.
+        const deck = bridgeDeckAt(world, route.id, dd);
+        if (deck && !deck.footway) continue;
+        if (deck?.footway) lat = deck.footway.inner + 0.35 + (deck.footway.outer - deck.footway.inner - 0.7) * u;
         const rx = -s.tz;
         const rz = s.tx;
         const x = s.x + rx * lat * side;
         const z = s.z + rz * lat * side;
         const near = route.nearest(x, z, zone.near + 1);
         if (near && near.distance < zone.near + widen - 0.4) continue; // other road nearby
-        // Not on a hairpin's paved inside (the outside of the bend is fine).
-        if (onHairpinApron(x, z, world.traffic.edgeDistance(x, z, 6), 3)) continue;
-        const y = Math.max(world.heightAt(x, z), s.y - 0.4);
+        // Not on a hairpin's paved inside (the outside of the bend is fine), nor on any paved surface
+        // (a junction arm the route rides elsewhere isn't an "other road" to isOnOtherRoad).
+        const paved = world.traffic.edgeDistance(x, z, 6);
+        if (onHairpinApron(x, z, paved, 3) || (!deck && paved < 0.3)) continue;
+        // Not in the Wall's ploughed snow banks (kit props the ground probe can't see).
+        if (banks?.(x, z)) continue;
+        // Clear of gantry legs and barriers laid out by other sites (event/plan.ts).
+        if (accept && !accept(x, z)) continue;
+        const floor = deck?.footway ? s.y + deck.footway.top : spectatorFloor(world, x, z, s.y, lat, route.halfWidthAt(dd));
+        if (floor === null) continue;
+        const y = floor;
         if (y < SEA_LEVEL + 0.6) continue;
         if (Math.abs(y - s.y) > 3.2) continue; // cliff / cutting wall
         if (isOnOtherRoad(x, z, 2, route.id)) continue; // bridges, slip roads, cuttings, junction arms
@@ -168,11 +256,12 @@ export function layoutSpectators(world: World, layout: EventLayout): { zone: Cro
               : item === Item.Flag
                 ? CrowdAnim.Flag
                 : CrowdAnim.Sign;
-        people.push({ x, y, z, yaw: Math.atan2(fx, fz), d: dd, ...dressSpectator(rng, shirts, item, anim) });
+        const dress = dressSpectator(rng, shirts, item, anim);
+        people.push({ x, y, z, yaw: Math.atan2(fx, fz), d: dd, ...(isWintry(x, y, z) ? winterize(dress, rng) : dress) });
       }
     }
     out.push({ zone, people });
-  });
+  }
   return out;
 }
 
@@ -268,33 +357,20 @@ function buildChunk(people: Spectator[], signAtlas: THREE.Texture): Chunk {
   return { center: sphere.center, radius: sphere.radius + 2, group, subs, people: placed };
 }
 
-export function createCrowdSystem(world: World, layout: EventLayout): WorldSystem {
-  const root = new THREE.Group();
-  root.name = "event-crowds";
-  const sign = createSignAtlas(SIGN_TEXTS, 4);
-  const chunks: Chunk[] = [];
-  let total = 0;
-  for (const { people } of layoutSpectators(world, layout)) {
-    total += people.length;
-    // Split zone into chunks along the road.
-    const byChunk = new Map<number, Spectator[]>();
-    const d0 = people.reduce((m, p) => Math.min(m, p.d), Infinity);
-    for (const p of people) {
-      const k = Math.floor((p.d - d0) / CHUNK_LENGTH);
-      let arr = byChunk.get(k);
-      if (!arr) byChunk.set(k, (arr = []));
-      arr.push(p);
-    }
-    byChunk.forEach((list) => {
-      const c = buildChunk(list, sign.texture);
-      chunks.push(c);
-      root.add(c.group);
-    });
-  }
-  root.userData.spectators = total;
+/** A batch of spectators added to a crowd system (one site's people), removable as a whole. */
+export type CrowdGroup = { root: THREE.Group; chunks: Chunk[]; flares: THREE.InstancedMesh | null; count: number };
 
-  // Night: phone flashes for every fan who may film (one additive draw).
+export type CrowdSystem = WorldSystem & {
+  /** Add people (chunked along `d`, distance culled, LOD'd); returns a handle for `remove`. */
+  add(people: Spectator[], name?: string): CrowdGroup;
+  /** Take a group out and free its GPU buffers (the shared body geometry stays). */
+  remove(group: CrowdGroup): void;
+};
+
+/** Night phone flashes for the fans in `chunks` who may film (one additive draw), or null. */
+function buildFlares(chunks: Chunk[], flareMat: THREE.Material) {
   const filming = chunks.flatMap((c) => c.people.filter((s) => mayFilm(s.p.anim)));
+  if (!filming.length) return null;
   const flareBase = phoneFlareGeometry();
   const flareGeo = new THREE.InstancedBufferGeometry();
   flareGeo.index = flareBase.index;
@@ -308,15 +384,91 @@ export function createCrowdSystem(world: World, layout: EventLayout): WorldSyste
   flareGeo.setAttribute("aAnim", new THREE.InstancedBufferAttribute(fAnim, 4));
   flareGeo.setAttribute("aLook", new THREE.InstancedBufferAttribute(fLook, 4));
   flareGeo.setAttribute("aLod", new THREE.InstancedBufferAttribute(new Float32Array(filming.length), 1));
-  const flareMat = phoneFlareMaterial();
-  const flares = new THREE.InstancedMesh(flareGeo, flareMat, Math.max(1, filming.length));
+  const flares = new THREE.InstancedMesh(flareGeo, flareMat, filming.length);
   filming.forEach((s, i) => flares.setMatrixAt(i, tmpMatrix.fromArray(s.sub.mesh.instanceMatrix.array, s.index * 16)));
   flares.count = filming.length;
   flares.name = "crowd-phone-flares";
   flares.frustumCulled = false;
   flares.renderOrder = 3;
   flares.visible = false;
-  root.add(flares);
+  return flares;
+}
+
+/** Free a geometry's own buffers, leaving attributes (and index) it shares with others alone. */
+function disposeOwn(g: THREE.BufferGeometry, shared: THREE.BufferGeometry) {
+  for (const name of Object.keys(g.attributes)) if (shared.getAttribute(name) === g.getAttribute(name)) g.deleteAttribute(name);
+  if (g.index && g.index === shared.index) g.setIndex(null);
+  g.dispose();
+}
+
+/**
+ * Spectator crowds. `layout` (optional): its people are added at once (the
+ * village café crowd, dev pages); the world's race-day sites add and remove
+ * theirs as they stream in and out (event/index.ts).
+ */
+export function createCrowdSystem(world: World, layout?: EventLayout | null): CrowdSystem {
+  const root = new THREE.Group();
+  root.name = "event-crowds";
+  const sign = createSignAtlas(SIGN_TEXTS, 4);
+  let chunks: Chunk[] = [];
+  const groups: CrowdGroup[] = [];
+  let total = 0;
+  const flareMat = phoneFlareMaterial();
+
+  const add = (people: Spectator[], name = "crowd-group"): CrowdGroup => {
+    const g: CrowdGroup = { root: new THREE.Group(), chunks: [], flares: null, count: people.length };
+    g.root.name = name;
+    // Split into chunks along the road.
+    const byChunk = new Map<number, Spectator[]>();
+    const d0 = people.reduce((m, p) => Math.min(m, p.d), Infinity);
+    for (const p of people) {
+      const k = Math.floor((p.d - d0) / CHUNK_LENGTH);
+      let arr = byChunk.get(k);
+      if (!arr) byChunk.set(k, (arr = []));
+      arr.push(p);
+    }
+    byChunk.forEach((list) => {
+      const c = buildChunk(list, sign.texture);
+      g.chunks.push(c);
+      g.root.add(c.group);
+    });
+    g.flares = buildFlares(g.chunks, flareMat);
+    if (g.flares) g.root.add(g.flares);
+    groups.push(g);
+    chunks = groups.flatMap((x) => x.chunks);
+    total += people.length;
+    root.userData.spectators = total;
+    root.add(g.root);
+    return g;
+  };
+
+  const remove = (g: CrowdGroup) => {
+    const i = groups.indexOf(g);
+    if (i < 0) return;
+    groups.splice(i, 1);
+    root.remove(g.root);
+    // People of this group shown in the near LOD drop out of it.
+    if (current.some((s) => g.chunks.some((c) => c.people.includes(s)))) {
+      current = [];
+      nearMesh.count = 0;
+    }
+    for (const c of g.chunks)
+      for (const sub of c.subs) {
+        const item = Number(sub.mesh.name.replace("crowd-item", "")) as Item;
+        disposeOwn(sub.geos[0], crowdGeometry(1, item));
+        disposeOwn(sub.geos[1], crowdGeometry(2, item));
+        sub.mesh.dispose();
+      }
+    if (g.flares) {
+      g.flares.geometry.dispose(); // its own copy of the flare quad
+      g.flares.dispose();
+    }
+    chunks = groups.flatMap((x) => x.chunks);
+    total -= g.count;
+    root.userData.spectators = total;
+  };
+
+  if (layout) for (const { people } of layoutSpectators(world, layout)) if (people.length) add(people);
 
   // Detailed LOD: one shared mesh for the people nearest the camera.
   const near = instancedGeometry(crowdGeometry(0), NEAR_MAX);
@@ -402,9 +554,9 @@ export function createCrowdSystem(world: World, layout: EventLayout): WorldSyste
       CROWD_UNIFORMS.uCrowdHype.value = hypeEased;
       CROWD_UNIFORMS.uCrowdCam.value.copy(ctx.cameraPosition);
       // Phones come out once it's properly dark.
-      const phones = Math.min(1, Math.max(0, (0.55 - ctx.env.daylight) / 0.25)) * (filming.length ? 1 : 0);
+      const phones = Math.min(1, Math.max(0, (0.55 - ctx.env.daylight) / 0.25));
       CROWD_UNIFORMS.uCrowdPhone.value = phones;
-      flares.visible = phones > 0;
+      for (const g of groups) if (g.flares) g.flares.visible = phones > 0;
       flareMat.uniforms.uFlareHaze.value = Math.min(1, ctx.env.mist + ctx.env.rain * 0.8);
       // Rider slots: focus first, then the others (list order is fine; it's short).
       let n = 0;
@@ -435,8 +587,10 @@ export function createCrowdSystem(world: World, layout: EventLayout): WorldSyste
       }
       updateNear(cam);
     },
+    add,
+    remove,
     dispose() {
-      flareGeo.dispose();
+      for (const g of [...groups]) remove(g);
       flareMat.dispose();
       sign.texture.dispose();
       disposeCrowdMaterials();

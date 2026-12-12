@@ -9,6 +9,7 @@ import { trs } from "../plateau/common";
 import type { KitBuild, SiteContext } from "../types";
 import { Builder, cottage, Facets, flatNormalsSteps, hashN, kitOf, Pacer, placed, type P3 } from "./common";
 import { runSteps, type KitSteps } from "../steps";
+import { registerBuilding } from "../standalone";
 
 /**
  * The white cliffs of the south coast (terrain: world/terrain/features.ts
@@ -201,6 +202,7 @@ export function* headLightSteps(ctx: SiteContext): KitSteps<KitBuild> {
     w: 8,
     d: 6,
     seed: 4380,
+    name: "lighthouse keeper's cottage",
     floors: 1,
     extra: 0.6,
     wall: "#fbfaf4",
@@ -284,12 +286,14 @@ export function* coveSteps(ctx: SiteContext): KitSteps<KitBuild> {
   yield* pace.tick();
   b.stone(orientTo(yield* wallF.geometrySteps(), sea), 1);
   yield* pace.tick();
-  // Coping, bollards, lamps along the quay edge.
+  // Coping, bollards, lamps along the quay edge — none where the coast road
+  // runs over the quay's east end.
+  const clear = (x: number, z: number, r: number) => (ctx.roadDistance?.(x, z) ?? Infinity) > r;
   for (let x = qx0 + 6; x <= qx1 - 6; x += 12) {
     const p = pt(x, 3.6);
-    b.vc(pcyl(0.28, 0.32, 0.6, "#2c3238", x, qTop, p.z, 8));
-    b.vc(pball(0.3, "#2c3238", x, qTop + 0.62, p.z, 0.7, 6));
-    if (Math.round(x / 12) % 3 === 0) {
+    if (clear(x, p.z, 0.6)) b.vc(pcyl(0.28, 0.32, 0.6, "#2c3238", x, qTop, p.z, 8));
+    if (clear(x, p.z, 0.6)) b.vc(pball(0.3, "#2c3238", x, qTop + 0.62, p.z, 0.7, 6));
+    if (Math.round(x / 12) % 3 === 0 && clear(x + 3, pt(x + 3, 22).z, 0.6)) {
       const lp = pt(x + 3, 22);
       b.vc(pcyl(0.08, 0.11, 3.8, "#2a3a44", x + 3, qTop, lp.z, 6));
       b.glow(pball(0.25, "#fff0c0", x + 3, qTop + 3.9, lp.z, 1.3, 6));
@@ -373,6 +377,7 @@ export function* coveSteps(ctx: SiteContext): KitSteps<KitBuild> {
     const def = HARBOUR_PROPS.find((p) => p.id === id);
     if (!def) continue;
     const p = pt(C.x + dx, sd);
+    if (!clear(p.x, p.z, 2)) continue;
     const yaw = sea > 0 ? Math.PI : 0;
     b.sink.prop(def.build(rng), trs(p.x, qTop, p.z, yaw + (rng() - 0.5) * 0.4));
   }
@@ -380,6 +385,7 @@ export function* coveSteps(ctx: SiteContext): KitSteps<KitBuild> {
   {
     const p = pt(C.x + 30, 24);
     const yaw = sea > 0 ? 0 : Math.PI;
+    registerBuilding({ name: "harbour café", x: p.x, z: p.z - sea * 1.2, w: 7, d: 4.5, yaw, floor: qTop });
     b.vc(placed(pbox(7, 3.2, 4.5, "#fbf7ee", 0, 0, 0), p.x, qTop, p.z - sea * 1.2, yaw));
     b.vc(placed(pbox(7.6, 0.35, 5.1, "#3c79a8", 0, 0, 0), p.x, qTop + 3.2, p.z - sea * 1.2, yaw));
     for (let k = 0; k < 6; k += 1)

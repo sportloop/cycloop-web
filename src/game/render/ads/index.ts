@@ -150,7 +150,7 @@ function isShown(o: THREE.Object3D) {
  */
 export function recordAdImpressions(camera: THREE.Camera, dt: number) {
   projScreen.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
-  frustum.setFromProjectionMatrix(projScreen);
+  frustum.setFromProjectionMatrix(projScreen, THREE.WebGLCoordinateSystem, camera.reversedDepth);
   const cam = camera.position;
   const maxD2 = AD_VIEW_DISTANCE * AD_VIEW_DISTANCE;
   slots.forEach((s, id) => {

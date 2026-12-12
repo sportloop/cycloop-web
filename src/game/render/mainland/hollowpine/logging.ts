@@ -2,11 +2,12 @@ import * as THREE from "three";
 import type { World } from "../../../world/island";
 import { HP } from "../../../world/terrain/hollowpine";
 import { paint, type Geo } from "../../props/countryside-geo";
-import { pbox, pcyl, prod } from "../../props/kit";
+import { pbar, pbox, pcyl, prod } from "../../props/kit";
 import { Builder, edgeFrames, kitOf } from "../features/common";
 import { Pacer, nightQuad, tickPlateau } from "../plateau/common";
 import type { KitSteps } from "../steps";
 import type { KitBuild, SiteContext } from "../types";
+import { registerBuilding } from "../standalone";
 import { footprint, logGeo, logPile, nearestOnEdges, plankStack, put, rngOf, yawTo } from "./common";
 
 /**
@@ -100,19 +101,156 @@ function sawmillParts(fd: number, rng: () => number) {
     for (const p of logPile(9.5, 0.3, 4, 3, rng)) t.push(put(p, 0, 1.2, -2.2, Math.PI / 2));
     for (const p of t) parts.push(put(p, 8, 0.3, 13, 1.45));
   }
-  // Loader (wheeled, yellow) with a grapple.
-  {
-    const t: Geo[] = [];
-    t.push(pbox(2.2, 1.2, 4.2, "#e0b23a", 0, 0.9, 0), pbox(1.8, 1.6, 1.6, "#e0b23a", 0, 2.1, -0.8), pbox(1.6, 1.0, 0.08, "#27303a", 0, 2.5, 0.02));
-    for (const z of [-1.3, 1.3]) for (const s of [-1, 1]) {
-      const w = new THREE.CylinderGeometry(0.75, 0.75, 0.55, 10);
-      w.rotateZ(Math.PI / 2);
-      t.push(put(paint(w, "#1e1e1e"), s * 1.2, 0.75, z));
-    }
-    t.push(prod(new THREE.Vector3(0, 2, 1.4), new THREE.Vector3(0, 3.4, 4.4), 0.16, "#e0b23a", 6), pbox(1.2, 0.6, 0.6, "#555", 0, 2.9, 4.6));
-    for (const p of t) parts.push(put(p, -14, 0.3, -10, 2.2));
-  }
+  // Forwarder parked beside the mill house, crane folded over its load.
+  for (const p of forwarderParts("parked", rng)) parts.push(put(p, -16.5, 0.3, -11, Math.PI / 2));
   return { parts, lit };
+}
+
+const V = (x: number, y: number, z: number) => new THREE.Vector3(x, y, z);
+
+/** Wheel (tyre with chunky tread blocks + rim) on an axle along X, centred at (x, r, z). */
+function lugWheel(r: number, w: number, x: number, z: number): Geo[] {
+  const t = new THREE.CylinderGeometry(r, r, w, 14);
+  t.rotateZ(Math.PI / 2);
+  const out = [put(paint(t, "#1f2024"), x, r, z)];
+  const rim = new THREE.CylinderGeometry(r * 0.55, r * 0.55, w + 0.03, 8);
+  rim.rotateZ(Math.PI / 2);
+  out.push(put(paint(rim, "#e0b23a"), x, r, z));
+  for (let k = 0; k < 10; k += 1) {
+    const a = (k / 10) * Math.PI * 2;
+    const g = new THREE.BoxGeometry(w * 0.9, 0.09, 0.2);
+    g.rotateX(a);
+    g.translate(0, Math.cos(a) * (r + 0.02), Math.sin(a) * (r + 0.02));
+    out.push(put(paint(g, "#2a2b30"), x, r, z));
+  }
+  return out;
+}
+
+/**
+ * Eight-wheel forwarder (~10.5 m, local +Z forward, ground y = 0): articulated
+ * chassis (engine unit + cab in front, load unit behind), a bogie of two
+ * wheels each side on both units, the knuckle-boom crane on its pillar
+ * behind the cab with rotator and grapple, the headboard grid, three pairs
+ * of bunk stakes and a load of logs. `working`: the crane reaches out to the
+ * side with a log in the grapple; `parked`: folded over the load.
+ */
+export function forwarderParts(pose: "parked" | "working", rng: () => number): Geo[] {
+  const Y = "#e7b02e";
+  const FRAME = "#2e3035";
+  const GLASS = "#27303a";
+  const p: Geo[] = [];
+  const R = 0.66;
+  const W = 0.6;
+  const track = 1.12;
+  // --- Front unit: frame, engine hood, cab.
+  p.push(pbox(1.7, 0.55, 3.9, FRAME, 0, 0.85, 2.35));
+  {
+    const hood = new THREE.BoxGeometry(1.9, 1.0, 1.9);
+    const pos = hood.attributes.position as THREE.BufferAttribute;
+    for (let i = 0; i < pos.count; i += 1) if (pos.getY(i) > 0 && pos.getZ(i) > 0) pos.setY(i, pos.getY(i) - 0.32); // sloping nose
+    hood.computeVertexNormals();
+    p.push(put(paint(hood, Y), 0, 1.9, 3.35));
+  }
+  p.push(pbox(1.6, 0.06, 0.1, "#1b1c20", 0, 2.0, 4.31)); // grille slot
+  p.push(pcyl(0.08, 0.08, 1.0, "#3b3d42", 0.62, 2.1, 2.7, 6)); // exhaust
+  // Cab: yellow shell, glass all round, white roof with lamps.
+  p.push(pbox(1.9, 0.45, 1.8, Y, 0, 1.4, 1.35));
+  p.push(pbox(1.86, 1.25, 1.76, GLASS, 0, 1.85, 1.35));
+  for (const x of [-0.9, 0.9]) for (const z of [0.5, 2.2]) p.push(pbox(0.1, 1.25, 0.1, Y, x, 1.85, z));
+  p.push(pbox(2.05, 0.16, 1.95, "#f2efe6", 0, 3.1, 1.35));
+  for (const x of [-0.6, 0.6]) p.push(pbox(0.22, 0.14, 0.1, "#fff3c4", x, 3.12, 2.33));
+  p.push(pbox(0.5, 0.06, 0.5, Y, 0.95, 1.3, 1.6)); // step
+  // --- Articulation joint.
+  p.push(pcyl(0.34, 0.34, 0.75, FRAME, 0, 0.78, 0.2, 10));
+  // --- Rear (load) unit frame.
+  p.push(pbox(1.4, 0.5, 6.4, FRAME, 0, 0.85, -3.2));
+  p.push(pbox(2.5, 0.12, 5.3, "#3b3d42", 0, 1.35, -3.65)); // load bed
+  // Bogies: two axles each side per unit, a housing between them.
+  for (const [zc, half] of [
+    [2.95, 0.78],
+    [-3.85, 0.8],
+  ] as const) {
+    for (const s of [-1, 1]) {
+      p.push(pbox(0.36, 0.42, half * 2 + 0.3, FRAME, s * (track - 0.42), 0.45, zc));
+      for (const dz of [-half, half]) for (const g of lugWheel(R, W, s * track, zc + dz)) p.push(g);
+    }
+  }
+  // --- Headboard grid (protects the cab from the load).
+  {
+    const z = -0.85;
+    for (const x of [-1.25, 1.25]) p.push(pbox(0.12, 2.1, 0.12, Y, x, 1.45, z));
+    p.push(pbox(2.62, 0.12, 0.12, Y, 0, 3.5, z));
+    for (let x = -1.0; x <= 1.01; x += 0.4) p.push(pbox(0.05, 2.0, 0.05, FRAME, x, 1.5, z));
+    for (const y of [2.15, 2.85]) p.push(pbox(2.5, 0.05, 0.05, FRAME, 0, y, z));
+  }
+  // --- Bunk stakes (three pairs, leaning out a touch) + bolsters.
+  for (const z of [-2.15, -3.75, -5.35]) {
+    p.push(pbox(2.6, 0.16, 0.22, Y, 0, 1.45, z));
+    for (const s of [-1, 1]) p.push(prod(V(s * 1.22, 1.5, z), V(s * 1.36, 3.25, z), 0.07, Y, 6));
+  }
+  // --- The load: logs along Z in a rounded stack between the stakes.
+  {
+    const rows = [6, 5, 4];
+    rows.forEach((n, row) => {
+      for (let i = 0; i < n; i += 1) {
+        const r = 0.17 + rng() * 0.05;
+        const x = (i - (n - 1) / 2) * 0.4;
+        const len = 5.0 + rng() * 0.6;
+        const log = logGeo(len, r);
+        log.rotateY(Math.PI / 2);
+        p.push(put(log, x, 1.6 + row * 0.33, -3.55 + (rng() - 0.5) * 0.35));
+      }
+    });
+  }
+  // --- Crane: pillar behind the cab, main boom, knuckle, telescopic stick, rotator, grapple.
+  const base = V(0, 1.45, -0.35);
+  p.push(pcyl(0.42, 0.48, 0.35, FRAME, base.x, base.y, base.z, 10)); // slewing ring
+  const pillarTop = V(0, 3.05, -0.35);
+  p.push(prod(V(0, 1.75, -0.35), pillarTop, 0.24, Y, 8));
+  let knuckle: THREE.Vector3;
+  let tip: THREE.Vector3;
+  if (pose === "parked") {
+    // Boom folded back over the bunk, the grapple resting on top of the load (~2.5 m).
+    knuckle = V(0.1, 4.75, -2.5);
+    tip = V(0.15, 4.4, -5.0);
+  } else {
+    knuckle = V(2.6, 4.9, -2.2);
+    tip = V(5.6, 3.6, -3.0);
+  }
+  p.push(pbar(pillarTop, knuckle, 0.3, Y, 0.36));
+  p.push(pbar(knuckle, tip, 0.24, Y, 0.28));
+  const ext = tip.clone().add(tip.clone().sub(knuckle).setLength(0.45));
+  p.push(pbar(tip, ext, 0.16, "#c9cdd3", 0.18)); // telescopic extension
+  for (const j of [pillarTop, knuckle]) {
+    const g = new THREE.CylinderGeometry(0.2, 0.2, 0.5, 10);
+    g.rotateZ(Math.PI / 2);
+    p.push(put(paint(g, FRAME), j.x, j.y, j.z));
+  }
+  // Lift + fold cylinders (rams alongside the booms).
+  const mid = (a: THREE.Vector3, b: THREE.Vector3, t: number) => a.clone().lerp(b, t);
+  p.push(prod(V(0, 2.1, -0.05).add(V(0.22, 0, 0)), mid(pillarTop, knuckle, 0.45).add(V(0.22, -0.12, 0)), 0.09, "#c9cdd3", 6));
+  p.push(prod(mid(pillarTop, knuckle, 0.6).add(V(0, 0.22, 0)), mid(knuckle, tip, 0.25).add(V(0, 0.22, 0)), 0.08, "#c9cdd3", 6));
+  // Hoses.
+  p.push(prod(mid(pillarTop, knuckle, 0.2).add(V(-0.2, 0.15, 0)), mid(knuckle, tip, 0.5).add(V(-0.16, 0.18, 0)), 0.035, "#1b1c20", 4));
+  // Rotator + grapple hanging below the tip.
+  const hang = V(ext.x, ext.y - 0.55, ext.z);
+  p.push(prod(ext, hang, 0.06, FRAME, 6));
+  p.push(pcyl(0.16, 0.16, 0.28, FRAME, hang.x, hang.y - 0.28, hang.z, 8));
+  const gTop = hang.y - 0.32;
+  for (const s of [-1, 1]) {
+    // Two curved jaws (two straight segments each), closing under the rotator.
+    const a = V(hang.x + s * 0.12, gTop, hang.z);
+    const b = V(hang.x + s * 0.55, gTop - 0.45, hang.z);
+    const c = V(hang.x + s * 0.18, gTop - 0.95, hang.z);
+    p.push(pbar(a, b, 0.09, Y, 0.5), pbar(b, c, 0.08, Y, 0.45));
+  }
+  if (pose === "working") {
+    // A log held in the grapple, crosswise.
+    const log = logGeo(4.6, 0.2);
+    log.rotateY(Math.PI / 2);
+    p.push(put(log, hang.x, gTop - 0.9, hang.z));
+  }
+  return p;
 }
 
 /** A stump: short cut trunk with a pale top. */
@@ -138,19 +276,35 @@ export function* loggingSteps(ctx: SiteContext, spec: LoggingSpec): KitSteps<Kit
   {
     const n = nearestOnEdges(spec.world, spec.trail, HP.sawmill[0], HP.sawmill[1]);
     const tyaw = yawTo(n.tx, n.tz);
+    // The flattest yard within ~90 m along the trail, either side (a mill on a
+    // slope would hang off a plinth or be dug in), clear of every road.
     let best = { side: 1, score: -Infinity, x: 0, z: 0 };
-    for (const side of [-1, 1]) {
-      const x = n.x - n.tz * side * 26;
-      const z = n.z + n.tx * side * 26;
-      const f = footprint(ctx.heightAt, x, z, 46, 26, tyaw + Math.PI / 2);
-      const score = spec.roadDist(x, z) - (f.hi - f.lo) * 3;
-      if (score > best.score) best = { side, score, x, z };
-    }
+    for (let t = -90; t <= 90; t += 5)
+      for (const side of [-1, 1]) {
+        const x = n.x + n.tx * t - n.tz * side * 26;
+        const z = n.z + n.tz * t + n.tx * side * 26;
+        // The buildings' strip (52 × 13 m along the trail) decides: the yard's far corners may slope.
+        const f = footprint(ctx.heightAt, x, z, 52, 13, tyaw + Math.PI / 2);
+        const clear = Math.min(spec.roadDist(x, z) - 14, ...[-1, 1].flatMap((a) => [-1, 1].map((c) => spec.roadDist(x + n.tx * a * 24 - n.tz * c * 13, z + n.tz * a * 24 + n.tx * c * 13))));
+        if (clear < 2) continue;
+        const score = Math.min(clear, 10) * 0.2 - (f.hi - f.lo) * 3 - Math.abs(t) * 0.01;
+        if (score > best.score) best = { side, score, x, z };
+      }
     // Local +Z faces the trail; local X runs along it.
-    const yaw = yawTo(n.x - best.x, n.z - best.z);
+    const yaw = yawTo(n.tz * best.side, -n.tx * best.side);
     const f = footprint(ctx.heightAt, best.x, best.z, 50, 28, yaw);
-    const y = (f.hi + f.lo) / 2 + 0.2;
+    // Yard level: the saw shed's floor (y) and the mill house's (y + 0.5) not dug into the ground under them.
+    const at = (lx: number, lz: number) => [best.x + lx * Math.cos(yaw) + lz * Math.sin(yaw), best.z - lx * Math.sin(yaw) + lz * Math.cos(yaw)] as const;
+    const fShed = footprint(ctx.heightAt, ...at(0, 0), 26, 8, yaw);
+    const fHouse = footprint(ctx.heightAt, ...at(-18, 0), 9, 8, yaw);
+    const y = Math.max(fShed.hi - 0.3, fHouse.hi - 0.8, (f.hi + f.lo) / 2);
     const mill = sawmillParts(y - f.lo + 1, rng);
+    {
+      const c = Math.cos(yaw);
+      const s = Math.sin(yaw);
+      registerBuilding({ name: "sawmill house", x: best.x - 18 * c, z: best.z + 18 * s, w: 9, d: 8, yaw, floor: y + 0.5 });
+      registerBuilding({ name: "saw shed", x: best.x, z: best.z, w: 26, d: 8, yaw, floor: y });
+    }
     for (const p of mill.parts) b.vc(put(p, best.x, y, best.z, yaw));
     const c = Math.cos(yaw);
     const s = Math.sin(yaw);
@@ -203,7 +357,38 @@ export function* loggingSteps(ctx: SiteContext, spec: LoggingSpec): KitSteps<Kit
         h.scale(1.6, 0.45, 1);
         b.vc(put(paint(h, rng() < 0.5 ? "#6d5a3a" : "#5b6a3a"), x + 2, g + 0.2, z + 1, rng() * 6));
       }
-      if (rng() < 0.04) for (const p of logPile(6, 0.28, 6, 3, rng)) b.vc(put(p, x + 4, g, z - 3, rng() * 6));
+      if (rng() < 0.04) {
+        // On the lowest ground under the 6 m pile (it was seated on the stump's spot, up the slope).
+        let lo = ctx.heightAt(x + 4, z - 3);
+        for (let q = 0; q < 6; q += 1) lo = Math.min(lo, ctx.heightAt(x + 4 + Math.cos(q) * 3, z - 3 + Math.sin(q) * 3));
+        for (const p of logPile(6, 0.28, 6, 3, rng)) b.vc(put(p, x + 4, lo, z - 3, rng() * 6));
+      }
+    }
+  }
+  // A forwarder at work in the clear-cut: on the flattest clear spot near its middle, loading from a pile.
+  {
+    const [cx, cz] = HP.clearcut;
+    let best: { x: number; z: number; yaw: number; lo: number; score: number } | null = null;
+    for (let i = 0; i < 60; i += 1) {
+      const a = (i / 60) * Math.PI * 2 * 7.3;
+      const r = 30 + (i / 60) * 140;
+      const x = cx + Math.cos(a) * r;
+      const z = cz + Math.sin(a) * r;
+      if (spec.roadDist(x, z) < 12) continue;
+      const yaw = a + Math.PI / 2;
+      const f = footprint(ctx.heightAt, x, z, 3.2, 11, yaw);
+      const score = -(f.hi - f.lo) - r * 0.004;
+      if (!best || score > best.score) best = { x, z, yaw, lo: f.lo, score };
+    }
+    if (best && best.score > -1.2) {
+      for (const p of forwarderParts("working", rng)) b.vc(put(p, best.x, best.lo, best.z, best.yaw));
+      // The pile it's loading from, beside it under the crane.
+      const c = Math.cos(best.yaw);
+      const s = Math.sin(best.yaw);
+      const px = best.x + 6.2 * c - 3.2 * s;
+      const pz = best.z - 6.2 * s - 3.2 * c;
+      const f = footprint(ctx.heightAt, px, pz, 5, 3, best.yaw);
+      for (const p of logPile(5, 0.24, 5, 3, rng)) b.vc(put(p, px, f.lo, pz, best.yaw + Math.PI / 2));
     }
   }
   yield;

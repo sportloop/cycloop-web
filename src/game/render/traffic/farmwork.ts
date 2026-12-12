@@ -4,6 +4,7 @@ import { getLandscape, type WorkPath } from "../../world/landscape";
 import { createSurfaceSampler } from "../props/surface";
 import type { FrameContext, SystemInit, WorldSystem } from "../systems";
 import { toonVertexColors } from "../toon";
+import { carModel } from "../props/cars";
 import { box, colorize, cyl, merge, taper, type Part } from "./kit";
 
 /**
@@ -77,20 +78,9 @@ function mower(): Part {
   return merge(parts);
 }
 
+/** The shared pickup (render/props/cars.ts) in farm blue, wheels separate (they spin), a load in the bed. */
 function pickupBody(): Part {
-  return merge([
-    box(1.9, 0.7, 4.8, 0, 0.9, 0, "#2f7fd1"),
-    box(1.8, 0.85, 1.9, 0, 1.65, 0.5, "#2f7fd1"),
-    box(1.84, 0.55, 0.06, 0, 1.7, 1.45, "#9fd8ff"),
-    box(0.06, 0.45, 1.5, 0.91, 1.7, 0.5, "#9fd8ff"),
-    box(0.06, 0.45, 1.5, -0.91, 1.7, 0.5, "#9fd8ff"),
-    box(1.7, 0.08, 1.8, 0, 1.27, -1.4, "#30333f"),
-    box(1.94, 0.2, 0.15, 0, 0.6, 2.42, "#d9dde3"),
-    box(0.3, 0.14, 0.05, 0.6, 1.0, 2.41, "#fff6c8"),
-    box(0.3, 0.14, 0.05, -0.6, 1.0, 2.41, "#fff6c8"),
-    box(0.8, 0.5, 0.6, 0.3, 1.55, -1.6, "#d8a96a"),
-    box(0.6, 0.4, 0.5, -0.4, 1.5, -1.0, "#e9dcc4"),
-  ]);
+  return merge([carModel("pickup", "#2f7fd1").geometry, box(0.8, 0.5, 0.6, 0.3, 1.13, -1.7, "#d8a96a"), box(0.6, 0.4, 0.5, -0.4, 1.08, -1.1, "#e9dcc4")]);
 }
 
 type Rig = {
@@ -111,9 +101,12 @@ function buildRig(kind: WorkPath["kind"], mat: THREE.Material): Rig {
   };
   if (kind === "pickup") {
     add(pickupBody());
-    const front = add(axle(0.42, 0.3, 0.9, "#d9dde3"), 1.45, 0.42);
-    const back = add(axle(0.42, 0.3, 0.9, "#d9dde3"), -1.5, 0.42);
-    return { root, axles: [{ mesh: front, r: 0.42, z: 1.45 }, { mesh: back, r: 0.42, z: -1.5 }], half: 1.5 };
+    const m = carModel("pickup", "#2f7fd1");
+    const [x, zf, r, w] = m.wheels[0];
+    const zr = m.wheels[2][1];
+    const front = add(axle(r, w, Math.abs(x), "#d9dde3"), zf, r);
+    const back = add(axle(r, w, Math.abs(x), "#d9dde3"), zr, r);
+    return { root, axles: [{ mesh: front, r, z: zf }, { mesh: back, r, z: zr }], half: (zf - zr) / 2 };
   }
   const [body, trim] = BODY[kind];
   // Implement rides rigidly behind the tractor: one draw with the body.

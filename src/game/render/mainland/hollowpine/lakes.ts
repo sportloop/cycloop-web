@@ -1,5 +1,10 @@
 import * as THREE from "three";
-import { FALLS, LAKES, hollowpineLakeAt, type Lake } from "../../../world/terrain/hollowpine";
+import {
+  FALLS,
+  LAKES,
+  hollowpineLakeAt,
+  type Lake,
+} from "../../../world/terrain/hollowpine";
 import { paint, type Geo } from "../../props/countryside-geo";
 import { pbox, pcyl } from "../../props/kit";
 import { riverWaterMaterial, tickRiverTime } from "../river/materials";
@@ -7,6 +12,7 @@ import { Builder, kitOf } from "../features/common";
 import { Pacer, tickPlateau } from "../plateau/common";
 import type { KitSteps } from "../steps";
 import type { KitBuild, SiteContext } from "../types";
+import { footprintGround, registerBuilding } from "../standalone";
 import { put, rngOf, yawTo } from "./common";
 
 /**
@@ -20,7 +26,12 @@ import { put, rngOf, yawTo } from "./common";
 const LOOK = { speed: 0, deep: "#123f5c", mid: "#1f6d86", shallow: "#3f9c95" };
 
 /** Still-water grid over a lake (cells only where the basin is under its level). */
-export function* lakeWaterSteps(ctx: SiteContext, L: Lake, pace: Pacer, step = 8): KitSteps<THREE.Mesh | null> {
+export function* lakeWaterSteps(
+  ctx: SiteContext,
+  L: Lake,
+  pace: Pacer,
+  step = 8,
+): KitSteps<THREE.Mesh | null> {
   const ext = Math.max(L.rx, L.rz) * 1.25 + 20;
   const minX = L.x - ext;
   const minZ = L.z - ext;
@@ -54,7 +65,12 @@ export function* lakeWaterSteps(ctx: SiteContext, L: Lake, pace: Pacer, step = 8
   for (let j = 0; j + 1 < n; j += 1) {
     yield* pace.tick();
     for (let i = 0; i + 1 < n; i += 1) {
-      const ks = [j * n + i, j * n + i + 1, (j + 1) * n + i, (j + 1) * n + i + 1];
+      const ks = [
+        j * n + i,
+        j * n + i + 1,
+        (j + 1) * n + i,
+        (j + 1) * n + i + 1,
+      ];
       if (!ks.some((k) => inL[k] && depth[k] > 0)) continue;
       if (!ks.every((k) => inL[k])) continue;
       const a = vert(i, j);
@@ -79,14 +95,28 @@ export function* lakeWaterSteps(ctx: SiteContext, L: Lake, pace: Pacer, step = 8
 /** Canoe hull along local +Z (bow), bottom near y = 0. */
 export function canoeGeo(hex: string, len = 4.8): Geo[] {
   // Lower half of a stretched sphere: a bowl open at the top.
-  const h = new THREE.SphereGeometry(1, 10, 4, 0, Math.PI * 2, Math.PI / 2, Math.PI / 2);
+  const h = new THREE.SphereGeometry(
+    1,
+    10,
+    4,
+    0,
+    Math.PI * 2,
+    Math.PI / 2,
+    Math.PI / 2,
+  );
   h.scale(0.42, 0.36, len / 2);
   h.translate(0, 0.36, 0);
   const floor = new THREE.CircleGeometry(1, 10);
   floor.rotateX(-Math.PI / 2);
   floor.scale(0.34, 1, len * 0.42);
   floor.translate(0, 0.16, 0);
-  return [paint(h, hex), paint(floor, "#b98d5c"), pbox(0.7, 0.04, 0.18, "#c9a06a", 0, 0.3, 0.6), pbox(0.7, 0.04, 0.18, "#c9a06a", 0, 0.3, -0.7), paddle()];
+  return [
+    paint(h, hex),
+    paint(floor, "#b98d5c"),
+    pbox(0.7, 0.04, 0.18, "#c9a06a", 0, 0.3, 0.6),
+    pbox(0.7, 0.04, 0.18, "#c9a06a", 0, 0.3, -0.7),
+    paddle(),
+  ];
 }
 
 function paddle(): Geo {
@@ -119,7 +149,10 @@ export type LakeDressing = {
 };
 
 /** A lake: water + jetties, canoes, a boathouse. */
-export function* lakeSteps(ctx: SiteContext, spec: LakeDressing): KitSteps<KitBuild> {
+export function* lakeSteps(
+  ctx: SiteContext,
+  spec: LakeDressing,
+): KitSteps<KitBuild> {
   const L = spec.lake;
   const root = new THREE.Group();
   root.name = `hollowpine-lake:${L.id}`;
@@ -130,7 +163,14 @@ export function* lakeSteps(ctx: SiteContext, spec: LakeDressing): KitSteps<KitBu
   const b = new Builder();
   const rng = rngOf(L.seed * 977 + 13);
   // Candidate shore spots: near a road (seen from it) but not on it.
-  const cands: { x: number; z: number; ix: number; iz: number; a: number; d: number }[] = [];
+  const cands: {
+    x: number;
+    z: number;
+    ix: number;
+    iz: number;
+    a: number;
+    d: number;
+  }[] = [];
   for (let k = 0; k < 48; k += 1) {
     const a = (k / 48) * Math.PI * 2;
     const p = shoreAlong(ctx, L, a);
@@ -153,18 +193,34 @@ export function* lakeSteps(ctx: SiteContext, spec: LakeDressing): KitSteps<KitBu
     const deck = L.level + 0.7;
     const parts: Geo[] = [];
     // Deck planks + stringers, posts every 3 m, a T-head at the end.
-    for (let s = -3; s < len; s += 0.5) parts.push(pbox(2.4, 0.08, 0.42, s % 1 ? "#a77a4c" : "#9b6f43", 0, deck, s + 0.25));
-    for (const sx of [-1.05, 1.05]) parts.push(pbox(0.16, 0.22, len + 3, "#6d4c30", sx, deck - 0.22, len / 2 - 1.5));
+    for (let s = -3; s < len; s += 0.5)
+      parts.push(
+        pbox(2.4, 0.08, 0.42, s % 1 ? "#a77a4c" : "#9b6f43", 0, deck, s + 0.25),
+      );
+    for (const sx of [-1.05, 1.05])
+      parts.push(
+        pbox(0.16, 0.22, len + 3, "#6d4c30", sx, deck - 0.22, len / 2 - 1.5),
+      );
     for (let s = 0; s <= len; s += 3) {
       for (const sx of [-1.1, 1.1]) {
-        const gy = Math.min(L.level - 1.5, ctx.heightAt(c.x + c.ix * s, c.z + c.iz * s));
+        const gy = Math.min(
+          L.level - 1.5,
+          ctx.heightAt(c.x + c.ix * s, c.z + c.iz * s),
+        );
         parts.push(pcyl(0.13, 0.15, deck - gy + 0.4, "#5b3f28", sx, gy, s, 6));
       }
     }
     parts.push(pbox(6, 0.08, 2.6, "#a77a4c", 0, deck, len + 1.2));
-    for (const sx of [-2.8, 2.8]) parts.push(pcyl(0.13, 0.15, 2.2, "#5b3f28", sx, L.level - 1.5, len + 1.2, 6));
+    for (const sx of [-2.8, 2.8])
+      parts.push(
+        pcyl(0.13, 0.15, 2.2, "#5b3f28", sx, L.level - 1.5, len + 1.2, 6),
+      );
     // A bench and a lifebuoy post at the end.
-    parts.push(pbox(1.6, 0.08, 0.4, "#8b6038", 0, deck + 0.45, len + 2.2), pbox(0.1, 0.45, 0.3, "#6d4c30", -0.6, deck, len + 2.2), pbox(0.1, 0.45, 0.3, "#6d4c30", 0.6, deck, len + 2.2));
+    parts.push(
+      pbox(1.6, 0.08, 0.4, "#8b6038", 0, deck + 0.45, len + 2.2),
+      pbox(0.1, 0.45, 0.3, "#6d4c30", -0.6, deck, len + 2.2),
+      pbox(0.1, 0.45, 0.3, "#6d4c30", 0.6, deck, len + 2.2),
+    );
     parts.push(pcyl(0.06, 0.06, 1.6, "#ffffff", 2.6, deck, len + 0.4, 5));
     {
       const ring = new THREE.TorusGeometry(0.36, 0.09, 5, 10);
@@ -177,7 +233,16 @@ export function* lakeSteps(ctx: SiteContext, spec: LakeDressing): KitSteps<KitBu
       const side = i % 2 ? 1 : -1;
       const s = 4 + i * 3.2 + rng();
       const hull = canoeGeo(CANOES[(ji * 3 + i) % CANOES.length]);
-      for (const g of hull) b.vc(put(put(g, side * 2.2, L.level - 0.12, s, (rng() - 0.5) * 0.08), c.x, 0, c.z, yaw));
+      for (const g of hull)
+        b.vc(
+          put(
+            put(g, side * 2.2, L.level - 0.12, s, (rng() - 0.5) * 0.08),
+            c.x,
+            0,
+            c.z,
+            yaw,
+          ),
+        );
     }
     for (let i = 0; i < 2; i += 1) {
       const ox = (i ? 5 : -5) + (rng() - 0.5);
@@ -193,10 +258,33 @@ export function* lakeSteps(ctx: SiteContext, spec: LakeDressing): KitSteps<KitBu
     }
     // Boathouse beside the first jetty's root.
     if (spec.boathouse && ji === 0) {
-      const ox = 9;
-      const hx = c.x - c.ix * 3 + Math.cos(yaw) * ox;
-      const hz = c.z - c.iz * 3 - Math.sin(yaw) * ox;
-      const gy = Math.max(L.level + 0.2, ctx.heightAt(hx, hz));
+      // Out over the water until the bank behind doesn't rise into its walls.
+      let hx = 0;
+      let hz = 0;
+      let gy = 0;
+      let dig = Infinity;
+      for (const ox of [9, -9, 14, -14])
+        for (const t of [
+          -3, -2, -1, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, -4, -5, -6,
+        ]) {
+          if (dig <= 0.3) break;
+          const px = c.x + c.ix * t + Math.cos(yaw) * ox;
+          const pz = c.z + c.iz * t - Math.sin(yaw) * ox;
+          const py = Math.max(L.level + 0.2, ctx.heightAt(px, pz));
+          const d =
+            footprintGround(ctx.heightAt, px, pz, 5.2, 9, yaw).hi - (py + 0.1);
+          if (d < dig - 0.05) [hx, hz, gy, dig] = [px, pz, py, d];
+        }
+      registerBuilding({
+        name: "boathouse",
+        x: hx,
+        z: hz,
+        w: 5.2,
+        d: 9,
+        yaw,
+        floor: gy + 0.1,
+        water: true,
+      });
       const bh: Geo[] = [];
       bh.push(pbox(5.2, 3, 9, "#8a8378", 0, -2.9, 0));
       bh.push(pbox(5, 3, 8.6, "#8b4b2b", 0, 0.1, 0));
@@ -207,8 +295,15 @@ export function* lakeSteps(ctx: SiteContext, spec: LakeDressing): KitSteps<KitBu
         r.rotateZ(s * 0.78);
         bh.push(put(paint(r, "#3f3a36"), s * 1.2, 4.3, 0));
       }
-      const tri = new THREE.Shape([new THREE.Vector2(-2.5, 0), new THREE.Vector2(2.5, 0), new THREE.Vector2(0, 2.4)]);
-      const gab = new THREE.ExtrudeGeometry(tri, { depth: 8.6, bevelEnabled: false });
+      const tri = new THREE.Shape([
+        new THREE.Vector2(-2.5, 0),
+        new THREE.Vector2(2.5, 0),
+        new THREE.Vector2(0, 2.4),
+      ]);
+      const gab = new THREE.ExtrudeGeometry(tri, {
+        depth: 8.6,
+        bevelEnabled: false,
+      });
       gab.translate(0, 3.1, -4.3);
       bh.push(paint(gab, "#9a5a35"));
       for (const g of bh) b.vc(put(g, hx, gy, hz, yaw));

@@ -7,6 +7,7 @@ import { riverWaterMaterial } from "../river/materials";
 import type { KitBuild, SiteContext } from "../types";
 import { Builder, cottage, Facets, hashN, kitOf, Pacer, type Frame, type P3 } from "./common";
 import { runSteps, type KitSteps } from "../steps";
+import { roadsideSite } from "../standalone";
 
 /**
  * Ashcrown Dam + reservoir (terrain: world/terrain/features.ts `getLake`,
@@ -206,7 +207,9 @@ export function* damSteps(ctx: SiteContext, spec: DamSpec): KitSteps<KitBuild> {
     const hz = f.z + f.rz * o * up;
     const face = Math.atan2(-f.rx * up, -f.rz * up);
     yield;
-    cottage(b, ctx.heightAt, hx, hz, face, { w: 7.5, d: 6.5, seed: 4417, wall: "#efe3c8", roof: ["#6f7f8c", "#5c6b77"], shutter: "#2f6d4f", floors: 2 });
+    // On the flattest ground near there, still facing (and within reach of) the road.
+    const site = roadsideSite(ctx.heightAt, ctx.roadDistance, hx, hz, 7.5, 6.5, face, 64, 4, 40);
+    if (site) cottage(b, ctx.heightAt, site.x, site.z, face, { w: 7.5, d: 6.5, seed: 4417, name: "dam keeper's house", wall: "#efe3c8", roof: ["#6f7f8c", "#5c6b77"], shutter: "#2f6d4f", floors: 2 });
     yield;
     // Flagpole + the reservoir board at the gate.
     const fx = f.x + f.rx * (spec.half + 2.2) * up + f.tx * 6;

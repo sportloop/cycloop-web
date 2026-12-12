@@ -1,15 +1,20 @@
 import type { World } from "../../../world/island";
 import type { MainlandKitFactory } from "../../mainlandKits";
-import { CRIT_CORNERS } from "../../../world/mainlandLayout";
-import { CADENCE_JUNCTIONS, CADENCE_ROADS, CRIT_PAVE, DECK_Y, DOCKS, MARINA_MOUTH, QUAY_Y, SEA_WALL } from "../../../world/roads/cadence";
+import { CRIT_COURSE, cityWaterSD, fillets } from "../../../world/cadenceLayout";
+import { bridgeName } from "../../roadBridges";
+import { CADENCE_JUNCTIONS, CADENCE_ROADS, CRIT_BRICK, DECK_Y, DOCKS, MARINA_MOUTH, QUAY_Y, SEA_WALL } from "../../../world/roads/cadence";
 import { HARBOUR_HILL, MARINA } from "../../../world/terrain/cadence";
 import type { PathXZ } from "../types";
 import { harbourSteps, promenadeSteps } from "./waterfront";
 import { hillSteps } from "./hill";
+import { walkableOf, walkableReady } from "../../walkable";
 import { CITY_MAX_H } from "./plan";
 import { cityTileSteps } from "./city";
 import { critSteps } from "./crit";
-import { CITY_ZONE, TILE, tileCentre, type CityRoad } from "./plan";
+import { oldPortSteps, type CanalBridge } from "./oldport";
+import { CITY_ZONE, TILE, tileCentre } from "./plan";
+import { CITY_SEED, cityRoads } from "./cityRoads";
+export { cityRoads };
 
 /**
  * Port Cadence kits (registered from render/mainlandKits.ts with one line):
@@ -17,59 +22,7 @@ import { CITY_ZONE, TILE, tileCentre, type CityRoad } from "./plan";
  * wall promenade, docks, marina + drawbridge, lido pier) and Harbour Hill.
  */
 
-const SEED = 88_404;
-
-/** Pavement widths by road (m each side). */
-const WALKS: Record<string, number> = {
-  "cadence-crit": 6,
-  [CADENCE_ROADS.boulevard]: 7,
-  [CADENCE_ROADS.stadiumBoulevard]: 8,
-  [CADENCE_ROADS.promenade]: 6,
-};
-
-let roadCache: { world: World; roads: CityRoad[] } | null = null;
-
-/** The rideable roads through the city (non-hidden edges touching the city zone). */
-export function cityRoads(world: World): CityRoad[] {
-  if (roadCache?.world === world) return roadCache.roads;
-  const roads: CityRoad[] = [];
-  const Z = CITY_ZONE;
-  for (const e of world.roads.edges) {
-    if (e.hidden) continue;
-    const L = e.line;
-    let touches = false;
-    for (let i = 0; i < L.count; i += 4) {
-      if (L.xs[i] > Z.x0 - 60 && L.xs[i] < Z.x1 + 60 && L.zs[i] > Z.z0 - 60 && L.zs[i] < Z.z1 + 60) {
-        touches = true;
-        break;
-      }
-    }
-    if (!touches || e.id === "cadence-lido-pier-deck") continue;
-    const n = L.count + (L.closed ? 1 : 0);
-    const xs = new Float64Array(n);
-    const ys = new Float64Array(n);
-    const zs = new Float64Array(n);
-    for (let i = 0; i < n; i++) {
-      const j = i % L.count;
-      xs[i] = L.xs[j];
-      ys[i] = L.ys[j];
-      zs[i] = L.zs[j];
-    }
-    roads.push({
-      id: e.id,
-      xs,
-      ys,
-      zs,
-      half: e.style.half,
-      walk: WALKS[e.id] ?? 4.5,
-      closed: L.closed,
-      // The promenade only has the town on its right (west); the sea is on the left.
-      side: e.id === CADENCE_ROADS.promenade ? 1 : undefined,
-    });
-  }
-  roadCache = { world, roads };
-  return roads;
-}
+const SEED = CITY_SEED;
 
 export function cadenceKits(world: World): MainlandKitFactory[] {
   const kits: MainlandKitFactory[] = [];
@@ -87,14 +40,14 @@ export function cadenceKits(world: World): MainlandKitFactory[] {
       });
     }
   }
-  // Crit dressing (anchored on the circuit's middle).
-  const corners = CRIT_CORNERS;
+  // Crit dressing (anchored on the circuit's middle). Hay bales go on the real corners only (≥ 40° of turn).
+  const corners = CRIT_COURSE.filter((_, k) => Math.abs(fillets(CRIT_COURSE)[k].turn) >= (40 * Math.PI) / 180);
   const cx = corners.reduce((a, c) => a + c[0], 0) / corners.length;
   const cz = corners.reduce((a, c) => a + c[1], 0) / corners.length;
   kits.push({
     id: "cadence-crit",
     at: { x: cx, z: cz },
-    reach: 560,
+    reach: 620,
     view: 1500,
     build: (ctx) =>
       critSteps(ctx, {
@@ -103,10 +56,21 @@ export function cadenceKits(world: World): MainlandKitFactory[] {
         crit: "cadence-crit",
         corners,
         finish: { x: CADENCE_JUNCTIONS.critFinish[0], z: CADENCE_JUNCTIONS.critFinish[1] },
-        // The cobbled east street (corner B → C), clear of the corners (ridden as cobbles: world/roads/cadence.ts).
-        cobbles: [CRIT_PAVE],
+        // The Cathedral climb's brick setts (ridden as cobbles: world/roads/cadence.ts).
+        cobbles: [CRIT_BRICK],
+        cobbleTint: "#d98a6a",
         name: "Port Cadence Crit",
       }),
+  });
+  // The Vieux Port: quay walls, lighthouse, boats, and stone bridges in place of the generic decks over the canal and basin.
+  const spans = cityBridges(world);
+  kits.push({
+    id: "cadence-oldport",
+    at: { x: 9200, z: -7450 },
+    reach: 760,
+    view: 2600,
+    hides: spans.map((b) => b.name),
+    build: (ctx) => oldPortSteps(ctx, { seed: SEED + 11, bridges: spans }),
   });
   // Waterfront: the sea-wall esplanade + Lido pier, and the harbour (docks, marina, drawbridge).
   const prom = edgePath(world, CADENCE_ROADS.promenade);
@@ -153,7 +117,7 @@ export function cadenceKits(world: World): MainlandKitFactory[] {
     reach: HARBOUR_HILL.r,
     view: 2600,
     build: (ctx) =>
-      hillSteps(ctx, {
+      afterCityWalk(world, HARBOUR_HILL, HARBOUR_HILL.r, () => hillSteps(ctx, {
         centre: { x: HARBOUR_HILL.x, z: HARBOUR_HILL.z },
         radius: HARBOUR_HILL.r,
         roads: [
@@ -165,9 +129,35 @@ export function cadenceKits(world: World): MainlandKitFactory[] {
         summit: { x: HARBOUR_HILL.x, z: HARBOUR_HILL.z - 4 },
         minY: CITY_MAX_H + 0.5,
         seed: SEED + 9,
-      }),
+      })),
   });
   return kits;
+}
+
+/** Run a kit's build once the city's pavement it stands on is planned (render/walkable.ts). */
+function* afterCityWalk<T>(world: World, at: { x: number; z: number }, r: number, build: () => Generator<void, T, void>): Generator<void, T, void> {
+  walkableOf(world);
+  yield* walkableReady(at.x, at.z, r);
+  return yield* build();
+}
+
+/** Bridge spans over the city's water (canal + basin), with a few metres of approach either side for the abutments. */
+function cityBridges(world: World): CanalBridge[] {
+  const out: CanalBridge[] = [];
+  for (const e of world.roads.edges) {
+    if (e.hidden) continue;
+    const L = e.line;
+    e.bridges.forEach(([s0, s1], k) => {
+      const mid = Math.min(L.count - 1, Math.round((s0 + s1) / 2 / L.step));
+      if (cityWaterSD(L.xs[mid], L.zs[mid]) > 4) return;
+      const i0 = Math.max(0, Math.floor((s0 - 6) / L.step));
+      const i1 = Math.min(L.count - 1, Math.ceil((s1 + 6) / L.step));
+      const path: CanalBridge["path"] = [];
+      for (let i = i0; i <= i1; i++) path.push({ x: L.xs[i], y: L.ys[i], z: L.zs[i] });
+      out.push({ name: bridgeName(e.id, k), path, half: e.style.half });
+    });
+  }
+  return out;
 }
 
 /** An edge's centreline as a PathXZ (with the riding ys). */

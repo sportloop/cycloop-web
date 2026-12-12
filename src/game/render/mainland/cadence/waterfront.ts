@@ -3,12 +3,16 @@ import { createRng } from "../../../core/math";
 import { CROWD_UNIFORMS } from "../../event/people";
 import { bakedGlowMaterial, bakedMaterial } from "../../props/kit";
 import { palmTree } from "../../props/vegetation";
+import { addKitTrees } from "../../flora";
+import { CROWN } from "../../flora/spacing";
 import { KitBaker, kitLod, meshStats, type KitLamp } from "../castle/common";
 import { nightFactor, trs } from "../plateau/common";
 import type { KitSteps } from "../steps";
 import type { KitBuild, PathXZ, SiteContext } from "../types";
 import { cityLamp, lampRecord } from "./landmarks";
 import { Mesher, shade, type V } from "./mesher";
+import { bandStrip } from "../solid";
+import { Facets } from "../spokes/common";
 
 /**
  * Port Cadence waterfront:
@@ -189,7 +193,10 @@ export function* promenadeSteps(ctx: SiteContext, spec: PromenadeSpec): KitSteps
     const yP = H(xPalm, z) + 0.12;
     // Keep clear of the velodrome loop / pier junctions on the road edge (they cross the esplanade).
     if (inGap(z - 6, z + 6)) continue;
-    trs(xPalm, Math.max(yP, qy + 0.2), z, rng() * 6.28, 0, 0, 0.9 + rng() * 0.25, m4);
+    const yaw = rng() * 6.28;
+    const sc = 0.9 + rng() * 0.25;
+    trs(xPalm, Math.max(yP, qy + 0.2), z, yaw, 0, 0, sc, m4);
+    addKitTrees("cadence-promenade", [{ x: xPalm, z, r: CROWN.palm! * sc }]);
     baker.geo((palms.mid ?? palms.lo).clone(), m4, "near");
     baker.geo(palms.lo.clone(), m4, "far", bakedMaterial(), false);
     if (k % 2 === 0) bench(detail, W.x - 6, qy + 0.35, z + 7, -Math.PI / 2);
@@ -200,7 +207,7 @@ export function* promenadeSteps(ctx: SiteContext, spec: PromenadeSpec): KitSteps
       const yaw = -Math.PI / 2;
       trs(lx, ly, lz, yaw, 0, 0, 1, m4);
       baker.geo(L.pole.clone(), m4, "detail");
-      baker.geo(L.glow.clone(), m4, "solid", bakedGlowMaterial(), false);
+      baker.geo(L.glow.clone(), m4, "detail", bakedGlowMaterial(), false);
       for (const h of L.heads) lamps.push(lampRecord(lx, ly, lz, yaw, h));
     }
     if (k % 18 === 9) {
@@ -208,8 +215,9 @@ export function* promenadeSteps(ctx: SiteContext, spec: PromenadeSpec): KitSteps
       const kg = new Mesher();
       kiosk(kk, kg, ["#e2483d", "#2f6fd0", "#2aa69a"][k % 3]);
       const M = trs(W.x - 22, qy + 0.3, z, 0);
-      append(detail, kk, M);
-      append(glow, kg, M);
+      // Kiosk + its lights baked per kiosk (same detail chunk), so the lights hide with it.
+      baker.geo(kk.geometry(M), undefined, "detail");
+      baker.geo(kg.geometry(M), undefined, "detail", bakedGlowMaterial(), false);
     }
     if (k % 6 === 0) yield;
   }
@@ -272,13 +280,15 @@ export function* promenadeSteps(ctx: SiteContext, spec: PromenadeSpec): KitSteps
       const tx = q.x - p.x;
       const tz = q.z - p.z;
       const l = Math.hypot(tx, tz) || 1;
-      const ox = (-tz / l) * 4.6;
-      const oz = (tx / l) * 4.6;
-      const y = (p.y ?? deck) + 0.2;
+      // On the deck between the carriageway (half 3.5) and the timber railing
+      // (half + 0.45, render/roadBridges.ts), not out over the water.
+      const ox = (-tz / l) * 3.72;
+      const oz = (tx / l) * 3.72;
+      const y = (p.y ?? deck) + 0.02;
       const yaw = Math.atan2(-ox, -oz);
       trs(p.x + ox, y, p.z + oz, yaw, 0, 0, 1, m4);
       baker.geo(L.pole.clone(), m4, "detail");
-      baker.geo(L.glow.clone(), m4, "solid", bakedGlowMaterial(), false);
+      baker.geo(L.glow.clone(), m4, "detail", bakedGlowMaterial(), false);
       for (const h of L.heads) lamps.push(lampRecord(p.x + ox, y, p.z + oz, yaw, h));
     }
   }
@@ -396,7 +406,7 @@ function warehouse(m: Mesher, w: number, d: number, h: number, colour: string, s
 }
 
 /** Yacht along local Z (bow +Z), waterline y 0. */
-function yacht(m: Mesher, hull: string, mast = 14) {
+export function yacht(m: Mesher, hull: string, mast = 14) {
   const s0 = m.pos.length;
   m.quad([1.4, -0.4, -5], [1.4, -0.4, 3], [1.5, 1.1, 3.5], [1.5, 1.1, -5], hull);
   m.quad([-1.4, -0.4, 3], [-1.4, -0.4, -5], [-1.5, 1.1, -5], [-1.5, 1.1, 3.5], shade(hull, 0.85));
@@ -442,7 +452,22 @@ export function* harbourSteps(ctx: SiteContext, spec: HarbourSpec): KitSteps<Har
     [Mo.x0, Mo.z1, spec.wallX, Mo.z1],
     [Mr.x1, Mo.z0, Mr.x1, Mr.z0],
   ];
-  for (const [ax, az, bx, bz] of walls) {
+  // The drawbridge's abutments replace the quay wall where the road crosses the mouth (a wall there would cut across the road).
+  const brX = spec.bridge[0]?.x ?? 0;
+  const AB_HALF = spec.half + 7.5;
+  const AB_LEN = 12;
+  const cutWalls: [number, number, number, number][] = [];
+  for (const w of walls) {
+    const [ax, az, bx, bz] = w;
+    const crosses = Math.abs(az - bz) < 0.01 && (Math.abs(az - Mo.z0) < 0.01 || Math.abs(az - Mo.z1) < 0.01) && Math.min(ax, bx) < brX - AB_HALF && Math.max(ax, bx) > brX + AB_HALF;
+    if (!crosses) {
+      cutWalls.push(w);
+      continue;
+    }
+    const s = Math.sign(bx - ax);
+    cutWalls.push([ax, az, brX - s * AB_HALF, bz], [brX + s * AB_HALF, az, bx, bz]);
+  }
+  for (const [ax, az, bx, bz] of cutWalls) {
     const L = Math.hypot(bx - ax, bz - az);
     const n = Math.max(1, Math.ceil(L / 20));
     for (let i = 0; i < n; i++) {
@@ -481,14 +506,18 @@ export function* harbourSteps(ctx: SiteContext, spec: HarbourSpec): KitSteps<Har
       solid.quad([x, y(x, z1), z1], [x1, y(x1, z1), z1], [x1, y(x1, z), z], [x, y(x, z), z], "#b9b4aa");
     }
   }
+  // Crane quay: a concrete deck along the east quay (top = the quay coping level, down below the
+  // apron so no ground shows under it) carrying the two crane rails; the cranes' bogies sit on the rails.
+  const cq0 = D.x1 - 23;
+  const railTop = top + 0.18;
+  solid.box(cq0, D.x1 - 0.25, qy - 1.5, top, D.z0 + 12, D.z1 - 12, "#b9b4aa", 0b111111, "#c9c4b8");
+  for (const dx of [-19, -1]) solid.box(D.x1 + dx - 0.12, D.x1 + dx + 0.12, top, railTop, D.z0 + 16, D.z1 - 16, "#5c5f66", 0b110111);
   const cranes = [D.z0 + 150, D.z0 + 290, D.z0 + 430];
   for (let i = 0; i < cranes.length; i++) {
     const m = new Mesher();
     gantryCrane(m, i % 2 ? "#d9362b" : "#2f6fd0");
-    baker.geo(m.geometry(trs(D.x1 - 10, top, cranes[i], Math.PI / 2 - Math.PI / 2)), undefined, "solid");
-    // Rail lines for the cranes.
+    baker.geo(m.geometry(trs(D.x1 - 10, railTop, cranes[i], 0)), undefined, "solid");
   }
-  for (const dx of [-19, -1]) solid.bar([D.x1 + dx, top + 0.05, D.z0 + 20], [D.x1 + dx, top + 0.05, D.z1 - 20], 0.2, "#5c5f66");
   {
     const m = new Mesher();
     ship(m, rng);
@@ -534,6 +563,139 @@ export function* harbourSteps(ctx: SiteContext, spec: HarbourSpec): KitSteps<Har
     warehouse(m, w, d, 11, c, ["#2f6fd0", "#e2483d"][Math.floor(rng() * 2)]);
     const y = Math.max(H(x, z), qy - 0.3) + 0.06;
     baker.geo(m.geometry(trs(x, y, z, 0)), undefined, "solid");
+  }
+  // Terminal boundary: a low wall with a chain-link fence on it either side of the dock road where
+  // it runs through the terminal (stopping short of every other road and of the drawbridge), with
+  // two sliding gates on each side.
+  {
+    const fence = new Mesher();
+    const ground = (x: number, z: number) => Math.max(H(x, z), qy - 0.3) + 0.06;
+    const dr = spec.dockRoad;
+    // Resample the road at ~1.5 m with unit normals.
+    const line: { x: number; z: number; nx: number; nz: number; s: number }[] = [];
+    let acc = 0;
+    for (let i = 0; i + 1 < dr.length; i++) {
+      const a = dr[i];
+      const b = dr[i + 1];
+      const L = Math.hypot(b.x - a.x, b.z - a.z);
+      if (L < 1e-3) continue;
+      const n = Math.max(1, Math.round(L / 1.5));
+      for (let k = 0; k < n; k++) {
+        const t = k / n;
+        line.push({ x: a.x + (b.x - a.x) * t, z: a.z + (b.z - a.z) * t, nx: -(b.z - a.z) / L, nz: (b.x - a.x) / L, s: acc + L * t });
+      }
+      acc += L;
+    }
+    const OFF = 7.2;
+    const inTerminal = (x: number, z: number) => x > D.x0 + 3 && x < cq0 - 3 && z > D.z0 + 3 && z < Mo.z0 - AB_LEN - 3;
+    const clearOfRoads = (x: number, z: number) => (ctx.roadDistance?.(x, z) ?? Infinity) > 2.2 && roadD(x, z) > OFF - 0.6;
+    for (const sd of [-1, 1]) {
+      const ok = line.map((p) => {
+        const x = p.x + p.nx * sd * OFF;
+        const z = p.z + p.nz * sd * OFF;
+        return inTerminal(x, z) && clearOfRoads(x, z);
+      });
+      const inside = line.filter((_, i) => ok[i]);
+      if (inside.length < 4) continue;
+      const s0 = inside[0].s;
+      const s1 = inside[inside.length - 1].s;
+      const gates = [s0 + (s1 - s0) * 0.33, s0 + (s1 - s0) * 0.7];
+      const GATE = 5;
+      const inGate = (s: number) => gates.some((g) => Math.abs(s - g) < GATE);
+      // Runs of consecutive fence points.
+      const runs: (typeof line)[] = [];
+      let cur: typeof line = [];
+      for (let i = 0; i < line.length; i++) {
+        if (ok[i] && !inGate(line[i].s)) cur.push(line[i]);
+        else if (cur.length) {
+          runs.push(cur);
+          cur = [];
+        }
+      }
+      if (cur.length) runs.push(cur);
+      for (const run of runs) {
+        if (run.length < 2) continue;
+        const pts = run.map((p) => {
+          const x = p.x + p.nx * sd * OFF;
+          const z = p.z + p.nz * sd * OFF;
+          return { x, z, y: ground(x, z), nx: p.nx, nz: p.nz };
+        });
+        // Wall: closed strip (sides, top, end caps), 0.36 thick, 0.6 high, footing below the apron.
+        const w = 0.18;
+        const c = (p: (typeof pts)[number], side: number, y: number): V => [p.x + p.nx * side * w, y, p.z + p.nz * side * w];
+        const lo = (p: (typeof pts)[number]) => p.y - 0.4;
+        const hi = (p: (typeof pts)[number]) => p.y + 0.6;
+        for (let i = 0; i + 1 < pts.length; i++) {
+          const a = pts[i];
+          const b = pts[i + 1];
+          const face = (side: number, col: string) => {
+            const q: [V, V, V, V] = [c(a, side, lo(a)), c(b, side, lo(b)), c(b, side, hi(b)), c(a, side, hi(a))];
+            // Winding by outward test (side * normal).
+            const u = [q[1][0] - q[0][0], q[1][1] - q[0][1], q[1][2] - q[0][2]];
+            const v = [q[2][0] - q[0][0], q[2][1] - q[0][1], q[2][2] - q[0][2]];
+            const nx = u[1] * v[2] - u[2] * v[1];
+            const nz = u[0] * v[1] - u[1] * v[0];
+            if (nx * a.nx * side + nz * a.nz * side >= 0) fence.quad(q[0], q[1], q[2], q[3], col);
+            else fence.quad(q[3], q[2], q[1], q[0], col);
+          };
+          face(1, "#c9c2b4");
+          face(-1, "#c9c2b4");
+          const t: [V, V, V, V] = [c(a, -1, hi(a)), c(b, -1, hi(b)), c(b, 1, hi(b)), c(a, 1, hi(a))];
+          const u = [t[1][0] - t[0][0], t[1][2] - t[0][2]];
+          const v = [t[2][0] - t[0][0], t[2][2] - t[0][2]];
+          if (u[1] * v[0] - u[0] * v[1] >= 0) fence.quad(t[0], t[1], t[2], t[3], "#ddd6c8");
+          else fence.quad(t[3], t[2], t[1], t[0], "#ddd6c8");
+          // Chain-link panel (both faces) on the wall, top rail over it.
+          const p0: V = [a.x, hi(a), a.z];
+          const p1: V = [b.x, hi(b), b.z];
+          const p2: V = [b.x, hi(b) + 2.0, b.z];
+          const p3: V = [a.x, hi(a) + 2.0, a.z];
+          fence.quad(p0, p1, p2, p3, "#7f8a8c");
+          fence.quad(p3, p2, p1, p0, "#7f8a8c");
+          fence.bar([a.x, hi(a) + 2.0, a.z], [b.x, hi(b) + 2.0, b.z], 0.06, RAIL);
+        }
+        // End caps.
+        for (const [p, q] of [
+          [pts[0], pts[1]],
+          [pts[pts.length - 1], pts[pts.length - 2]],
+        ] as const) {
+          const cap: [V, V, V, V] = [c(p, -1, lo(p)), c(p, 1, lo(p)), c(p, 1, hi(p)), c(p, -1, hi(p))];
+          const ox = p.x - q.x;
+          const oz = p.z - q.z;
+          const u = [cap[1][0] - cap[0][0], 0, cap[1][2] - cap[0][2]];
+          const v = [cap[2][0] - cap[0][0], cap[2][1] - cap[0][1], cap[2][2] - cap[0][2]];
+          const nx = u[1] * v[2] - u[2] * v[1];
+          const nz = u[0] * v[1] - u[1] * v[0];
+          if (nx * ox + nz * oz >= 0) fence.quad(cap[0], cap[1], cap[2], cap[3], "#c9c2b4");
+          else fence.quad(cap[3], cap[2], cap[1], cap[0], "#c9c2b4");
+        }
+        // Posts every ~3 m and a stout pier at each end (gate posts at the gates).
+        for (let i = 0; i < pts.length; i += 2) {
+          const p = pts[i];
+          fence.box(p.x - 0.05, p.x + 0.05, hi(p), hi(p) + 2.1, p.z - 0.05, p.z + 0.05, RAIL);
+        }
+        for (const p of [pts[0], pts[pts.length - 1]]) fence.box(p.x - 0.35, p.x + 0.35, lo(p), hi(p) + 2.3, p.z - 0.35, p.z + 0.35, "#b5654a", 0b110111, "#e8dcc4");
+      }
+      // Sliding gates, pulled open behind the fence line (parked along the road side of the yard).
+      for (const g of gates) {
+        let best = line[0];
+        for (const p of line) if (Math.abs(p.s - g) < Math.abs(best.s - g)) best = p;
+        const back = OFF + 1.0;
+        const ax = best.x + best.nx * sd * back + (best.nz * sd) * 0;
+        const az = best.z + best.nz * sd * back;
+        const tx = best.nz;
+        const tz = -best.nx;
+        const y = ground(ax, az);
+        const a: V = [ax + tx * (GATE + 0.6), y + 0.1, az + tz * (GATE + 0.6)];
+        const b: V = [ax + tx * (GATE + 0.6 + 2 * GATE - 1), y + 0.1, az + tz * (GATE + 0.6 + 2 * GATE - 1)];
+        if (!inTerminal(b[0], b[2])) continue;
+        fence.quad(a, b, [b[0], y + 2.4, b[2]], [a[0], y + 2.4, a[2]], "#e1a23a");
+        fence.quad([a[0], y + 2.4, a[2]], [b[0], y + 2.4, b[2]], b, a, "#e1a23a");
+        fence.bar([a[0], y + 2.4, a[2]], [b[0], y + 2.4, b[2]], 0.08, "#c98a22");
+        fence.bar([a[0], y + 0.1, a[2]], [b[0], y + 0.1, b[2]], 0.08, "#c98a22");
+      }
+    }
+    baker.geo(fence.geometry(), undefined, "solid", bakedMaterial(), false);
   }
   // Floodlight masts over the stacks (lit at night).
   for (const [x, z] of [
@@ -581,7 +743,13 @@ export function* harbourSteps(ctx: SiteContext, spec: HarbourSpec): KitSteps<Har
   }
   yield;
 
-  // --- Drawbridge: the riding surface of the hidden edge (static approaches) + two animated leaves.
+  // --- Drawbridge: a double-leaf bascule over the marina mouth. Masonry
+  // abutments on both quays (the quay wall stops either side of them) carry
+  // the static approach deck, the towers and the leaves' trunnions; each leaf
+  // pivots at the abutment's front face over a pit, its counterweight tail
+  // hidden inside the abutment. Leaves and approaches share one cross-section
+  // (carriageway, a raised footway and a railing each side), so the road runs
+  // flush from quay to leaf to leaf to quay.
   const br = spec.bridge;
   const half = spec.half;
   const deckSolid = new Mesher();
@@ -589,43 +757,96 @@ export function* harbourSteps(ctx: SiteContext, spec: HarbourSpec): KitSteps<Har
   const hingeS = Mo.z1;
   const midZ = (hingeN + hingeS) / 2;
   const asphalt = "#4a4f57";
+  const FOOT = 1.2;
+  const FOOT_TOP = 0.2;
+  const deckY = spec.deckY + 0.06;
+  const leafSteel = "#2f5a7a";
+  const footCol = "#d6cfc2";
+  // Abutments (both quays): from the sea floor up to just under the road, AB_LEN deep, AB_HALF either side.
+  for (const [z, dir] of [
+    [hingeN, -1],
+    [hingeS, 1],
+  ] as const) {
+    const zA = Math.min(z, z + dir * AB_LEN);
+    const zB = Math.max(z, z + dir * AB_LEN);
+    deckSolid.box(brX - AB_HALF, brX + AB_HALF, SEA_FLOOR, deckY - 0.12, zA, zB, STONE, 0b111111, "#cfc6b5");
+    // Coping band round the top and the dark pivot pit under each leaf heel in the channel face.
+    deckSolid.box(brX - AB_HALF - 0.15, brX + AB_HALF + 0.15, deckY - 0.42, deckY - 0.1, zA - 0.15, zB + 0.15, "#efe5d2", 0b111111);
+    const face = z - dir * 0.02;
+    const pitQ = (x0: number, x1: number, y0: number, y1: number) =>
+      dir < 0 ? deckSolid.quad([x0, y0, face], [x1, y0, face], [x1, y1, face], [x0, y1, face], "#1f2328") : deckSolid.quad([x1, y0, face], [x0, y0, face], [x0, y1, face], [x1, y1, face], "#1f2328");
+    pitQ(brX - half - 0.6, brX + half + 0.6, deckY - 3.6, deckY - 1.75);
+    // Trunnion bearings either side of the heel.
+    for (const s of [-1, 1]) deckSolid.box(brX + s * (half + 1.25) - 0.35, brX + s * (half + 1.25) + 0.35, deckY - 1.5, deckY - 0.5, z - 0.5, z + 0.5, "#3a3d44", 0b111111);
+  }
+  // Static approaches (the riding surface of the hidden edge off the leaves), same cross-section as the leaves.
+  // Pieces of the edge off the channel (clipped at the hinges).
+  const pieces: [{ x: number; y: number; z: number }, { x: number; y: number; z: number }][] = [];
+  const lerpP = (a: (typeof br)[number], b: (typeof br)[number], z: number) => {
+    const t = (z - a.z) / (b.z - a.z || 1);
+    return { x: a.x + (b.x - a.x) * t, y: (a.y ?? qy) + ((b.y ?? qy) - (a.y ?? qy)) * t, z };
+  };
   for (let i = 0; i + 1 < br.length; i++) {
-    const a = br[i];
-    const b = br[i + 1];
-    // Over the channel the leaves carry the road.
-    if (Math.min(a.z, b.z) > hingeN - 0.01 && Math.max(a.z, b.z) < hingeS + 0.01) continue;
-    const ya = (a.y ?? qy) + 0.06;
-    const yb = (b.y ?? qy) + 0.06;
-    const dir = Math.sign(b.z - a.z) || 1;
-    const xa0 = a.x - half * dir;
-    const xa1 = a.x + half * dir;
-    const xb0 = b.x - half * dir;
-    const xb1 = b.x + half * dir;
-    deckSolid.quad([xa0, ya, a.z], [xb0, yb, b.z], [xb1, yb, b.z], [xa1, ya, a.z], asphalt);
-    // Kerbs + skirts down to the quay.
-    for (const s of [-1, 1]) {
-      const xa = a.x + s * (half + 0.3);
-      const xb = b.x + s * (half + 0.3);
-      deckSolid.box(Math.min(xa, xb) - 0.3, Math.max(xa, xb) + 0.3, Math.min(ya, yb) - 1.2, Math.max(ya, yb) + 0.2, Math.min(a.z, b.z), Math.max(a.z, b.z), "#cfc6b5", 0b110111);
+    const a = { x: br[i].x, y: br[i].y ?? qy, z: br[i].z };
+    const b = { x: br[i + 1].x, y: br[i + 1].y ?? qy, z: br[i + 1].z };
+    const lo = Math.min(a.z, b.z);
+    const hi = Math.max(a.z, b.z);
+    for (const [z0, z1] of [
+      [-Infinity, hingeN],
+      [hingeS, Infinity],
+    ]) {
+      const c0 = Math.max(lo, z0);
+      const c1 = Math.min(hi, z1);
+      if (c1 - c0 < 0.01) continue;
+      pieces.push([lerpP(br[i], br[i + 1], c0), lerpP(br[i], br[i + 1], c1)]);
     }
   }
-  // Centre dashes on the approaches.
+  const zEnds = [Math.min(br[0].z, br[br.length - 1].z), hingeN, hingeS, Math.max(br[0].z, br[br.length - 1].z)];
+  for (const [a, b] of pieces) {
+    const ya = a.y + 0.06;
+    const yb = b.y + 0.06;
+    deckSolid.quad([a.x - half, ya, a.z], [b.x - half, yb, b.z], [b.x + half, yb, b.z], [a.x + half, ya, a.z], asphalt);
+    deckSolid.quad([a.x - 0.08, ya + 0.008, a.z], [b.x - 0.08, yb + 0.008, b.z], [b.x + 0.08, yb + 0.008, b.z], [a.x + 0.08, ya + 0.008, a.z], "#f4f1ea");
+  }
+  // Footways either side of both approaches (kerb face, top, outer face down below the quay):
+  // closed strips (solid.ts) following the ramp, capped at the deck's ends and at the hinges.
+  const foot = new Facets();
+  for (const [z0, z1] of [
+    [zEnds[0], zEnds[1]],
+    [zEnds[2], zEnds[3]],
+  ]) {
+    const run = pieces.filter(([a]) => a.z >= z0 - 0.01 && a.z < z1 - 0.01);
+    if (!run.length) continue;
+    const fr = [...run.map(([a]) => a), run[run.length - 1][1]].map((p) => ({ x: p.x, y: p.y + 0.06, z: p.z, rx: 1, rz: 0 }));
+    for (const sd of [-1, 1]) bandStrip(foot, fr, sd * half, sd * (half + FOOT), -1.2, FOOT_TOP, { side: "#bdb5a6", top: footCol });
+  }
+  baker.geo(foot.geometry(), undefined, "solid", bakedMaterial(), false);
+  // Railings along the abutments (continuing the leaves').
+  for (const [z, dir] of [
+    [hingeN, -1],
+    [hingeS, 1],
+  ] as const)
+    for (const s of [-1, 1]) railing(deckSolid, [br[0].x + s * (half + 1.0), z + dir * 0.3], [br[0].x + s * (half + 1.0), z + dir * (AB_LEN - 0.3)], deckY + FOOT_TOP, 2.6);
   baker.geo(deckSolid.geometry(), undefined, "solid", bakedMaterial(), false);
-  const deckY = spec.deckY + 0.06;
-  // Leaf geometry (local: hinge at z 0, leaf towards +z, length = half the span).
-  const leafLen = (hingeS - hingeN) / 2 + 0.3;
+  // Leaf geometry (local: hinge at z 0, leaf towards +z, length = half the span; the two meet flush mid-channel).
+  const leafLen = (hingeS - hingeN) / 2 - 0.03;
   const leafGeo = (dir: 1 | -1) => {
     const m = new Mesher();
     const zz = (z: number) => z * dir;
-    const q = (a: V, b: V, c: V, d: V, col: string) => (dir > 0 ? m.quad(b, a, d, c, col) : m.quad(a, b, c, d, col));
-    q([-half, 0, zz(0)], [half, 0, zz(0)], [half, 0, zz(leafLen)], [-half, 0, zz(leafLen)], asphalt);
-    m.box(-half - 1.2, half + 1.2, -1.6, -0.02, Math.min(0, zz(leafLen)), Math.max(0, zz(leafLen)), "#2f5a7a", 0b111011);
+    const z0 = Math.min(0, zz(leafLen));
+    const z1 = Math.max(0, zz(leafLen));
+    // Steel box girder deck, asphalt on top, closed all round.
+    m.box(-half - FOOT, half + FOOT, -1.6, 0, z0, z1, leafSteel, 0b111111, asphalt);
+    // Counterweight tail behind the heel (swings down into the pit when the leaf rises).
+    m.box(-half + 0.4, half - 0.4, -3.4, -0.3, Math.min(0, zz(-4.5)), Math.max(0, zz(-4.5)), "#3a3d44", 0b111111);
     for (const s of [-1, 1]) {
-      m.box(s * half - 0.15 + s * 0.4, s * half + 0.15 + s * 0.4, 0, 0.25, Math.min(0, zz(leafLen)), Math.max(0, zz(leafLen)), "#d6cfc2", 0b110111);
-      railing(m, [s * (half + 1.0), zz(0.5)], [s * (half + 1.0), zz(leafLen - 0.3)], 0.25, 2.6);
+      const x0 = s > 0 ? half : -half - FOOT;
+      m.box(x0, x0 + FOOT, 0, FOOT_TOP, z0, z1, footCol, 0b110111);
+      railing(m, [s * (half + 1.0), zz(0.3)], [s * (half + 1.0), zz(leafLen - 0.3)], FOOT_TOP, 2.6);
     }
     // Centre line.
-    q([-0.08, 0.01, zz(0.5)], [0.08, 0.01, zz(0.5)], [0.08, 0.01, zz(leafLen - 0.5)], [-0.08, 0.01, zz(leafLen - 0.5)], "#f4f1ea");
+    const q = (a: V, b: V, c: V, d: V, col: string) => (dir > 0 ? m.quad(b, a, d, c, col) : m.quad(a, b, c, d, col));
+    q([-0.08, 0.008, zz(0)], [0.08, 0.008, zz(0)], [0.08, 0.008, zz(leafLen)], [-0.08, 0.008, zz(leafLen)], "#f4f1ea");
     return m.geometry();
   };
   const mat = bakedMaterial();
@@ -676,7 +897,9 @@ export function* harbourSteps(ctx: SiteContext, spec: HarbourSpec): KitSteps<Har
         m.prism(x, deckY + 7, zc, 3.4, 2.6, 4, "#2f5a7a", true, 0.3);
         glow.box(x - 2.62, x + 2.62, deckY + 3.6, deckY + 5, zc - 1, zc + 1, "#ffe2a8");
         // Traffic light + barrier arm facing the approach.
-        m.prism(x - s * 1.6, deckY, zc + dir * 5, 0.07, 3.2, 4, RAIL);
+        // (Down to the quay where it lies below the deck.)
+        const tlY = Math.min(deckY, H(x - s * 1.6, zc + dir * 5));
+        m.prism(x - s * 1.6, tlY, zc + dir * 5, 0.07, deckY + 3.2 - tlY, 4, RAIL);
         glow.box(x - s * 1.6 - 0.18, x - s * 1.6 + 0.18, deckY + 2.6, deckY + 3.1, zc + dir * 5 - 0.18, zc + dir * 5 + 0.18, "#ff4a3a");
         lamps.push(lampRecord(x, deckY, zc, 0, [0, 6.5, 0], 16, 2.0));
       }
@@ -688,6 +911,7 @@ export function* harbourSteps(ctx: SiteContext, spec: HarbourSpec): KitSteps<Har
   yacht(passer, "#f4f1ea", 22);
   const passerMesh = new THREE.Mesh(passer.geometry(), mat);
   passerMesh.name = "cadence-yacht";
+  passerMesh.userData.auditSkip = "sails across the harbour (placed each frame)";
   passerMesh.castShadow = true;
   yield;
 

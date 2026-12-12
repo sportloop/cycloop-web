@@ -104,7 +104,8 @@ export function eventLayout(world: World, route: Route, segments: SegmentDefinit
   };
   // Hidden edges (velodrome track, drawbridge deck…) are drawn by their own kit,
   // which brings its own crowd / barriers: race-day dressing stays off them.
-  const hiddenEdges = new Set(world.roads.edges.filter((e) => e.hidden).map((e) => e.id));
+  // The Port Cadence crit lap is the same: its kit (mainland/cadence/crit.ts) barriers the whole lap.
+  const hiddenEdges = new Set(world.roads.edges.filter((e) => e.hidden || e.id.startsWith("cadence-crit")).map((e) => e.id));
   const hiddenAt = (d: number) => {
     if (!hiddenEdges.size) return false;
     const at = world.toEdge(route.id, d);

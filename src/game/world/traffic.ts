@@ -52,9 +52,34 @@ export type CorridorPath = {
   flat: number;
   /** Spans (along-path m) on a deck over water: no grading there. */
   noCarve?: [number, number][];
+  /** A feature kit draws this path's deck and its surroundings (RouteRoad.hidden): its spans aren't kept clear either. */
+  hidden?: boolean;
   /** Per sample 0..1: grading narrowed to the bed + `LEDGE_MARGIN` (cliff / ledge roads, see RouteRoad.ledge). */
   ledge?: Float32Array;
+  /** Spans (along-path m) inside a tunnel: the hill over them is left alone (not kept clear of the road). */
+  tunnels?: [number, number][];
+  /** Per sample: 1 where the path doubles back on itself within a terrain lattice cell (hairpins); see `clearRoads`. */
+  folds?: Uint8Array;
 };
+
+/** Samples (each way) a hairpin's other leg is looked for in (80 m of road). */
+const FOLD_SPAN = 40;
+
+/** Per sample: 1 if, within `FOLD_SPAN` samples, the path comes back within reach (2 half widths + `reach`) by a much shorter way across than along. */
+function foldsOf(p: CorridorPath, reach: number) {
+  const out = new Uint8Array(p.count);
+  const near = 2 * p.half + reach;
+  for (let i = 0; i < p.count; i += 1) {
+    for (let j = i + 4; j <= Math.min(p.count - 1, i + FOLD_SPAN); j += 1) {
+      const d = Math.hypot(p.xs[j] - p.xs[i], p.zs[j] - p.zs[i]);
+      if (d < near && (j - i) * PATH_STEP > 1.3 * d) {
+        for (let k = i; k <= j; k += 1) out[k] = 1;
+        break;
+      }
+    }
+  }
+  return out;
+}
 
 export type PathSample = { x: number; y: number; z: number; tx: number; tz: number; grade: number };
 
@@ -440,12 +465,16 @@ export function buildTrafficNetwork(
     carveFrom: 0,
     carveTo: r.closed ? r.count * PATH_STEP : r.length,
     flat: 3.2,
-    noCarve: r.bridges.length ? r.bridges : undefined,
+    // Bridges, and roads benched by their own terrain grading (RouteRoad.benched).
+    noCarve: r.bridges.length || r.benched ? [...r.bridges, ...(r.benched ? [r.benched] : [])] : undefined,
+    hidden: r.hidden,
     ledge: r.ledge,
+    tunnels: r.tunnels,
   }));
 
   // --- Spatial grid over every path sample for carve / proximity queries.
   const paths = [highway, ...ramps, track, ...roads];
+  for (const p of roads) p.folds = foldsOf(p, (3200 / 360) * Math.SQRT2);
   /** Public roads first: highway, slip roads, farm track. */
   const liveCount = 2 + ramps.length;
   // Dense CSR bucket grid (built once): cell → packed (pathIndex << 16 | sampleIndex),
@@ -592,11 +621,32 @@ export function buildTrafficNetwork(
       const i = bestI[pi];
       const s = i * PATH_STEP;
       if (s < p.carveFrom || s > p.carveTo) continue;
-      if (p.noCarve && p.noCarve.some(([a, b]) => s > a && s < b)) continue;
+      // Decks aren't graded under, but nothing may poke through one either (a
+      // bank or headland at a bridge's end): the same cap holds on the span.
+      if (p.hidden && p.noCarve && p.noCarve.some(([a, b]) => s > a && s < b)) continue;
+      // Tunnels: the mountain over the bore is the road's roof (the terrain shader cuts the portals open).
+      if (p.tunnels && p.tunnels.some(([a, b]) => s > a && s < b)) continue;
+      // Past an open path's end the ground is the next road's (or none's): not this one's to cap
+      // (a section ending at a tunnel portal would otherwise shave the mountain over the bore).
+      if (!p.closed && (i === 0 || i === p.count - 1)) {
+        const lon = (x - p.xs[i]) * p.txs[i] + (z - p.zs[i]) * p.tzs[i];
+        if ((i === 0 && lon < -1) || (i === p.count - 1 && lon > 1)) continue;
+      }
       const d = Math.sqrt(bestD[pi]) - p.half;
       const bed = p.ys[i] - 0.3;
       if (d < 1) own = Math.min(own, bed);
       cap = Math.min(cap, bed + (d <= 0 ? 0 : (0.3 * d) / Math.max(1e-3, LATTICE_DIAGONAL - d)));
+      // A hairpin: the nearest sample is on one leg, but the other leg (metres
+      // lower) is within a lattice diagonal too — bound the ground by it as
+      // well, or the cell spanning the bend's inside covers the lower leg.
+      if (d >= 1 && p.folds && p.folds[i]) {
+        for (let j = Math.max(0, i - FOLD_SPAN); j <= Math.min(p.count - 1, i + FOLD_SPAN); j += 1) {
+          const dj = Math.hypot(x - p.xs[j], z - p.zs[j]) - p.half;
+          if (dj >= LATTICE_DIAGONAL) continue;
+          if (p.tunnels && p.tunnels.some(([a, b]) => j * PATH_STEP > a && j * PATH_STEP < b)) continue;
+          cap = Math.min(cap, p.ys[j] - 0.3 + (dj <= 0 ? 0 : (0.3 * dj) / Math.max(1e-3, LATTICE_DIAGONAL - dj)));
+        }
+      }
     }
     return Math.min(h, own < Infinity ? own : cap);
   };

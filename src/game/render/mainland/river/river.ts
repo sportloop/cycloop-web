@@ -2,6 +2,7 @@ import * as THREE from "three";
 import { runSteps, type KitSteps } from "../steps";
 import type { KitBuild, PathXZ, SiteContext } from "../types";
 import { Scatter, type DressingKind } from "./dressing";
+import { addKitTrees } from "../../flora";
 import { bankMaterial, riverWaterMaterial, tickRiverTime, type WaterLook } from "./materials";
 import { PathWindow, clamp, createRng, lerp, lowerBound, nearestOnStations, noise1, resample, sampleAt, smooth01, type Stations } from "./util";
 
@@ -465,6 +466,7 @@ function dressRiver(
   };
 
   // Willows: lean out over the water.
+  const willows: { x: number; z: number; r: number }[] = [];
   const willowGap = 1000 / Math.max(0.1, d.willows ?? 12);
   for (let s = rng() * willowGap; s < L; s += willowGap * (0.5 + rng())) {
     const side = rng() < 0.5 ? -1 : 1;
@@ -472,8 +474,12 @@ function dressRiver(
     // +Z of the model must point at the water: towards −side·r.
     const ry = Math.atan2(-side * p.rx, -side * p.rz);
     const big = rng() < 0.65;
-    put(big ? "willow" : "willowSmall", s, side, 1.6 + rng() * 2.2, { ry: ry + (rng() - 0.5) * 0.5, scale: 0.85 + rng() * 0.35, tint: 0.9 + rng() * 0.2, pad: 6 });
+    const scale = 0.85 + rng() * 0.35;
+    const w = put(big ? "willow" : "willowSmall", s, side, 1.6 + rng() * 2.2, { ry: ry + (rng() - 0.5) * 0.5, scale, tint: 0.9 + rng() * 0.2, pad: 6 });
+    if (w) willows.push({ x: w.x, z: w.z, r: 3 * scale * (big ? 1 : 0.72) });
   }
+  // Scattered flora keeps its crowns off the willows (flora/spacing.ts).
+  addKitTrees("river-willows", willows);
 
   // Reed beds in patches along both banks, a few stems standing in the shallows.
   const reedShare = d.reeds ?? 0.35;
