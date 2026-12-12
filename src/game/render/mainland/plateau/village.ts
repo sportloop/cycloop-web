@@ -3,16 +3,22 @@ import { createRng } from "../../../core/math";
 import { createFolk, type FolkSpec } from "../../event/folk";
 import { CrowdAnim } from "../../event/people";
 import { at, mergeParts, paint, paintBy, textGeometry, textWidth, type Geo } from "../../props/countryside-geo";
-import { FLOWERS, PAL, pbox, pcyl, pick, rbox } from "../../props/kit";
+import { FLOWERS, PAL, pbox, pcyl, pick, prod, rbox } from "../../props/kit";
 import { HARBOUR_PROPS } from "../../props/harbour";
 import { VILLAGE_EXTRA_PROPS, buntingCloth } from "../../props/village-extra";
 import { broadleafGeometry, cypressGeometry } from "../../props/vegetation";
 import { houseGeometry, type HouseSpec } from "../../structures";
 import { toonMaterial } from "../../toon";
 import type { KitBuild, PathXZ, SiteContext } from "../types";
+import { Hardscape } from "../hardscape";
+import { drawnGround } from "../drawnGround";
+import { registerWalkable } from "../../walkable";
+import { zebraMesh } from "../zebra";
+import { postBehind } from "../signage/post";
 import { runSteps, type KitSteps } from "../steps";
 import { Pacer, PathSampler, Sink, bakeProp, canvasTexture, finishBuild, fitFont, footprintRange, nightPool, nightQuad, rightOf, tickPlateau, trs, type Vec2 } from "./common";
 import { carGeometry, scooterGeometry, bikeGeometry, type CarKind } from "./vehicles";
+import { carFootprint, Parking } from "../../props/parking";
 
 /**
  * Compact roadside / hilltop villages for the plateau "village chain". Three
@@ -554,24 +560,6 @@ function paving(w: number, d: number, y: number, depth: number, cols: [string, s
   return mergeParts(p);
 }
 
-// ---------------------------------------------------------------- entry boards
-
-function entryAtlas(name: string, style: VillageStyle) {
-  return canvasTexture(512, 192, (g) => {
-    const border = style === "flemish" ? "#26406e" : "#c0392b";
-    g.fillStyle = "#fbfbf7";
-    g.fillRect(0, 0, 512, 192);
-    g.lineWidth = 16;
-    g.strokeStyle = border;
-    g.strokeRect(12, 12, 488, 168);
-    g.fillStyle = "#1d1b20";
-    g.textAlign = "center";
-    g.textBaseline = "middle";
-    fitFont(g, name.toUpperCase(), 440, 86, 900);
-    g.fillText(name.toUpperCase(), 256, 100);
-  });
-}
-
 // ---------------------------------------------------------------- build
 
 /** A compact roadside village (see module doc). */
@@ -626,6 +614,8 @@ export function* villageSteps(ctx: SiteContext, spec: VillageSpec): KitSteps<Vil
   const f = { x: 0, y: 0, z: 0, tx: 0, tz: 1, s: 0 };
   const roadY = (s: number) => sampler.at(s, f).y;
   const PAVE = 2.2; // pavement depth
+  /** On this road's own carriageway (its centreline within the half-width)? */
+  const ownRoad = (x: number, z: number) => sampler.project(x, z).d < half + 0.05;
   const setback = half + PAVE;
 
   /** World matrix for a local frame at road arc `s`, offset `off` to `sd` side, facing the road. */
@@ -650,6 +640,67 @@ export function* villageSteps(ctx: SiteContext, spec: VillageSpec): KitSteps<Vil
   sink.vc(paving(PW, PD, y0, Math.max(0.5, y0 - pr.lo + 0.4), pal.piazza, style === "flemish" ? 1.0 : 1.8), piazzaM);
   footprints.push({ x: pz.x, z: pz.z, r: Math.hypot(PW, PD) / 2 });
   const piazzaLocal = (lx: number, lz: number) => new THREE.Vector3(lx, 0, lz).applyMatrix4(piazzaM);
+  const inPiazza = (x: number, z: number) => {
+    const dx = x - pz.x;
+    const dz = z - pz.z;
+    const c = Math.cos(pz.yaw);
+    const sn = Math.sin(pz.yaw);
+    return Math.abs(dx * c - dz * sn) < PW / 2 && Math.abs(dx * sn + dz * c) < PD / 2;
+  };
+
+  // --- The pavements (both sides) as ONE walkable surface (render/mainland/hardscape.ts): kerbed
+  // against the village road and every lane or road running in (known by distance), a skirt at the
+  // house fronts and the village's ends, a zebra + dished kerbs wherever the walking line crosses a
+  // mouth. Built before the furniture: everything on the pavement stands on its top.
+  const walkLine: { x: number; z: number }[] = [];
+  const hardLine = { xs: [] as number[], zs: [] as number[], ys: [] as number[], kerb: half + 0.1, walk: setback - half - 0.1 };
+  for (let s = Math.max(0, sA - 20); s <= Math.min(sampler.length, sB + 20) + 0.01; s += 1.5) {
+    sampler.at(s, f);
+    hardLine.xs.push(f.x);
+    hardLine.zs.push(f.z);
+    hardLine.ys.push(f.y);
+    if (s >= sA && s <= sB) walkLine.push({ x: f.x, z: f.z });
+  }
+  const villageOuter = (x: number, z: number) => {
+    const p = sampler.project(x, z);
+    return Math.min(setback - p.d, p.s - sA, sB - p.s);
+  };
+  const preHard = new Hardscape({
+    lines: [hardLine],
+    ground: drawnGround(heightAt),
+    outer: villageOuter,
+    carriage: ctx.roadDistance ? (x, z) => ({ c: ctx.roadDistance!(x, z) - 0.1, level: ctx.roadSurface?.(x, z) ?? null }) : undefined,
+    rise: 0.15,
+    blend: 2,
+  });
+  const hard = preHard.withCrossings(preHard.crossingsAlong(walkLine, half + 0.1 + (setback - half - 0.1) / 2, [-1, 1], 30));
+  /** A frame moved onto the pavement's top. */
+  const onPave = <T extends { x: number; z: number; y: number }>(fr: T): T => ({ ...fr, y: hard.walkTop(fr.x, fr.z) ?? fr.y });
+  const groundDrawn = drawnGround(heightAt);
+  /** What stands at (x, z) stands on: the piazza, the pavement, else the drawn ground (the village's walkable top). */
+  const standY = (x: number, z: number) => (inPiazza(x, z) ? y0 : (hard.walkTop(x, z) ?? groundDrawn(x, z)));
+  {
+    let x0 = Infinity;
+    let x1 = -Infinity;
+    let z0 = Infinity;
+    let z1 = -Infinity;
+    for (const p of walkLine) {
+      x0 = Math.min(x0, p.x);
+      x1 = Math.max(x1, p.x);
+      z0 = Math.min(z0, p.z);
+      z1 = Math.max(z1, p.z);
+    }
+    const r = setback + PD + 4;
+    registerWalkable({
+      id: `village:${name}`,
+      x0: x0 - r,
+      x1: x1 + r,
+      z0: z0 - r,
+      z1: z1 + r,
+      top: (x, z) => (inPiazza(x, z) ? y0 : hard.walkTop(x, z)),
+      hard,
+    });
+  }
 
   // Church at the back of the piazza, facing the road; tower beside it.
   yield* pace.tick();
@@ -820,89 +871,73 @@ export function* villageSteps(ctx: SiteContext, spec: VillageSpec): KitSteps<Vil
     if (lot.cafe) {
       yield* pace.tick();
       const t = frameAt(lot.s - lot.w / 2 - 3.2, setback + 3.5, lot.sd, y0);
-      bakeProp(sink, prop("village-cafe-terrace"), rng, trs(t.x, y0, t.z, t.yaw));
+      bakeProp(sink, prop("village-cafe-terrace"), rng, trs(t.x, standY(t.x, t.z), t.z, t.yaw));
       const t2 = frameAt(lot.s - lot.w / 2 - 3.2, setback + 8.5, lot.sd, y0);
-      bakeProp(sink, prop("village-cafe-terrace"), rng, trs(t2.x, y0, t2.z, t2.yaw + 0.3));
+      bakeProp(sink, prop("village-cafe-terrace"), rng, trs(t2.x, standY(t2.x, t2.z), t2.z, t2.yaw + 0.3));
       yield* pace.tick();
-      const pl = frameAt(lot.s + lot.w / 2 - 0.6, half + 0.6, lot.sd, roadY(lot.s) + 0.14);
+      const pl = onPave(frameAt(lot.s + lot.w / 2 - 0.6, half + 0.6, lot.sd, roadY(lot.s) + 0.14));
       bakeProp(sink, prop("harbour-planters"), rng, trs(pl.x, pl.y, pl.z, pl.yaw));
       for (let k = 0; k < 3; k++) {
-        const sc = frameAt(lot.s + k * 1.1, half + 0.9, lot.sd, roadY(lot.s) + 0.14);
+        const sc = onPave(frameAt(lot.s + k * 1.1, half + 0.9, lot.sd, roadY(lot.s) + 0.14));
         sink.vc(scooterGeometry(pick(rng, ["#e2483d", "#7cc8b0", "#f6c945", "#f6f4ee", "#5b8fd6"])), trs(sc.x, sc.y, sc.z, sc.yaw + Math.PI / 2 + 0.25));
       }
       yield* pace.tick();
       // Riders' café: a few bikes leaning on a rack.
-      const rack = frameAt(lot.s - lot.w / 2 - 0.5, half + 1.2, lot.sd, roadY(lot.s) + 0.14);
+      const rack = onPave(frameAt(lot.s - lot.w / 2 - 0.5, half + 1.2, lot.sd, roadY(lot.s) + 0.14));
       for (let k = 0; k < 3; k++) {
         const bm = trs(0, 0, (k - 1) * 0.7).premultiply(trs(rack.x, rack.y, rack.z, rack.yaw + Math.PI / 2));
         sink.vc(bikeGeometry(pick(rng, ["#e2483d", "#26406e", "#f6f4ee", "#2aa69a"])), bm.multiply(new THREE.Matrix4().makeRotationZ(0.12)));
       }
       yield* pace.tick();
-      // Fairy lights over the terrace (night).
-      for (let k = 0; k < 9; k++) {
+      // Fairy lights over the terrace (night), strung on a wire between two
+      // posts (they hung in the air on nothing: dev/propAudit.ts).
+      const wire: THREE.Vector3[] = [];
+      for (let k = -1; k <= 9; k++) {
         const fl = frameAt(lot.s - lot.w / 2 - 6 + k * 0.8, setback + 5.5, lot.sd, y0);
-        sink.glow(paint(at(new THREE.SphereGeometry(0.06, 5, 4), 0, 0, 0), "#ffe7a0"), trs(fl.x, y0 + 2.6 + Math.sin(k * 0.8) * 0.15, fl.z));
+        const end = k < 0 || k > 8;
+        const fy = standY(fl.x, fl.z);
+        const wy = fy + (end ? 2.85 : 2.6 + Math.sin(k * 0.8) * 0.15);
+        wire.push(new THREE.Vector3(fl.x, wy + (end ? 0 : 0.06), fl.z));
+        if (end) sink.vc(pcyl(0.04, 0.05, 2.95, "#3a3d42", fl.x, fy - 0.05, fl.z, 5));
+        else sink.glow(paint(at(new THREE.SphereGeometry(0.06, 5, 4), 0, 0, 0), "#ffe7a0"), trs(fl.x, wy, fl.z));
       }
+      for (let k = 1; k < wire.length; k++) sink.vc(prod(wire[k - 1], wire[k], 0.012, "#2a2c30", 4));
     }
   }
 
-  // --- Pavements (both sides) — light stone strips draped along the road edge.
-  for (const sd of [-1, 1]) {
+  // --- Pavements (both sides): the hardscape built above, meshed once; zebras across the mouths.
+  {
     yield* pace.tick();
-    const pts: number[] = [];
-    const idx: number[] = [];
-    let n = 0;
-    for (let s = sA; s <= sB + 0.01; s += 2) {
-      sampler.at(s, f);
-      const r = rightOf(f.tx, f.tz);
-      const yy = f.y + 0.14;
-      for (const o of [half, half + 0.25, setback + 0.1]) {
-        pts.push(f.x + r.x * o * sd, o === half ? yy - 0.06 : yy, f.z + r.z * o * sd);
-      }
-      if (n > 0) {
-        const a = (n - 1) * 3;
-        const b = n * 3;
-        for (const [i, j] of [
-          [0, 1],
-          [1, 2],
-        ]) {
-          if (sd > 0) idx.push(a + i, b + i, a + j, a + j, b + i, b + j);
-          else idx.push(a + i, a + j, b + i, a + j, b + j, b + i);
-        }
-      }
-      n += 1;
+    const pos: number[] = [];
+    const col: number[] = [];
+    const c = new THREE.Color();
+    let x0 = Infinity;
+    let x1 = -Infinity;
+    let z0 = Infinity;
+    let z1 = -Infinity;
+    for (const p of walkLine) {
+      x0 = Math.min(x0, p.x);
+      x1 = Math.max(x1, p.x);
+      z0 = Math.min(z0, p.z);
+      z1 = Math.max(z1, p.z);
     }
-    const g = new THREE.BufferGeometry();
-    g.setAttribute("position", new THREE.Float32BufferAttribute(pts, 3));
-    g.setIndex(idx);
-    g.computeVertexNormals();
-    if ((g.attributes.normal as THREE.BufferAttribute).getY(1) < 0) {
-      const ia = g.index!.array as Uint16Array | Uint32Array;
-      for (let i = 0; i < ia.length; i += 3) [ia[i + 1], ia[i + 2]] = [ia[i + 2], ia[i + 1]];
+    const kerbCol = shade(pal.pave[1], 0.85);
+    yield* hard.meshSteps(x0 - setback - 2, z0 - setback - 2, x1 + setback + 2, z1 + setback + 2, (a, b, cc, hex) => {
+      c.set(hex);
+      for (const p of [a, b, cc]) {
+        pos.push(p[0], p[1], p[2]);
+        col.push(c.r, c.g, c.b);
+      }
+    }, { top: () => pal.pave[0], kerb: kerbCol, face: kerbCol, tactile: "#c9a86e", skirt: kerbCol }, pace);
+    if (pos.length) {
+      const g = new THREE.BufferGeometry();
+      g.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
+      g.setAttribute("color", new THREE.Float32BufferAttribute(col, 3));
       g.computeVertexNormals();
+      sink.vc(g);
     }
-    const pg = paintBy(g.toNonIndexed(), (p, _n, out) => out.set(Math.floor(p.x * 0.7 + p.z * 0.7) % 2 ? pal.pave[0] : pal.pave[1]));
-    sink.vc(pg);
-    // Kerb face down to the terrain.
-    const kp: number[] = [];
-    for (let s = sA; s <= sB + 0.01; s += 2) {
-      sampler.at(s, f);
-      const r = rightOf(f.tx, f.tz);
-      const x = f.x + r.x * (setback + 0.1) * sd;
-      const z = f.z + r.z * (setback + 0.1) * sd;
-      kp.push(x, f.y + 0.14, z, x, Math.min(f.y - 0.6, heightAt(x, z) - 0.3), z);
-    }
-    const kg = new THREE.BufferGeometry();
-    kg.setAttribute("position", new THREE.Float32BufferAttribute(kp, 3));
-    const kidx: number[] = [];
-    for (let i = 0; i + 1 < kp.length / 6; i++) {
-      const a = i * 2;
-      kidx.push(a, a + 1, a + 2, a + 2, a + 1, a + 3);
-    }
-    kg.setIndex(kidx);
-    kg.computeVertexNormals();
-    const kpg = paint(kg.toNonIndexed(), shade(pal.pave[1], 0.85));
-    sink.vc(mergeParts([kpg, doubleFace(kpg)]));
+    const zm = zebraMesh(hard.crossings, ctx.roadSurface);
+    if (zm) root.add(zm);
   }
 
   // --- Street lamps (alternating sides) + their night pools.
@@ -910,7 +945,7 @@ export function* villageSteps(ctx: SiteContext, spec: VillageSpec): KitSteps<Vil
   let lampSide = 1;
   for (let s = sA + 8; s < sB - 4; s += 24) {
     yield* pace.tick();
-    const fr = frameAt(s, half + 0.7, lampSide, roadY(s) + 0.14);
+    const fr = onPave(frameAt(s, half + 0.7, lampSide, roadY(s) + 0.14));
     if (!(lampSide === side && Math.abs(s - s0) < PW / 2)) {
       const m = trs(fr.x, fr.y, fr.z, fr.yaw);
       bakeProp(sink, prop("harbour-street-lamp"), rng, m);
@@ -927,6 +962,16 @@ export function* villageSteps(ctx: SiteContext, spec: VillageSpec): KitSteps<Vil
       const s = s0 + ds;
       if (s < sA || s > sB) continue;
       const fr = frameAt(s, 0, 1, roadY(s) + 5.6);
+      // A mast at each end (the line was tied to nothing where no house front
+      // stands at the setback: dev/propAudit.ts); no bunting where an end
+      // would stand in a road (a side street's mouth).
+      const tl = Math.hypot(fr.tx, fr.tz) || 1;
+      const masts = [-1, 1].map((e) => ({ x: fr.x + ((e * span) / 2) * (fr.tz / tl), z: fr.z - ((e * span) / 2) * (fr.tx / tl) }));
+      if (masts.some((q) => (ctx.roadDistance?.(q.x, q.z) ?? Infinity) < 0.6)) continue;
+      for (const q of masts) {
+        const g = standY(q.x, q.z) - 0.05;
+        sink.vc(pcyl(0.05, 0.07, fr.y + 0.15 - g, "#5c5f66", q.x, g, q.z, 6));
+      }
       // Cloth spans local X; align X with the road normal.
       const m = trs(fr.x, fr.y, fr.z, Math.atan2(fr.tx, fr.tz));
       const cols = style === "tuscan" ? ["#e2483d", "#f6f4ee", "#5aa84a"] : ["#8a7cc4", "#f6c945", "#5aa0b8", "#f6f4ee"];
@@ -943,11 +988,14 @@ export function* villageSteps(ctx: SiteContext, spec: VillageSpec): KitSteps<Vil
   yield* pace.tick();
   // --- Parked cars along the piazza's road edge (nose in).
   const carKinds: CarKind[] = style === "tuscan" ? ["cinquecento", "hatch", "car", "cinquecento"] : style === "provencal" ? ["hatch", "van", "car", "hatch"] : ["car", "hatch", "car", "van"];
+  const piazzaCars = new Parking({ surface: () => y0, gap: 0.3, deck: true });
   for (let k = 0; k < 4; k++) {
     const lx = PW / 2 - 2.2 - k * 2.7;
     const p = piazzaLocal(lx, PD / 2 - 3.2);
     const colour = pick(rng, ["#e8473b", "#f2b632", "#3aa0e8", "#f6f4ee", "#5cc98a", "#cfd5de", "#2f4f8f", "#ef7fb0"]);
-    sink.vc(carGeometry(carKinds[k], colour), trs(p.x, y0, p.z, pz.yaw + Math.PI + (rng() - 0.5) * 0.08));
+    // Through render/props/parking.ts: the model's real footprint, clear of the other cars.
+    const car = piazzaCars.place(carFootprint(carKinds[k]), p.x, p.z, pz.yaw + Math.PI + (rng() - 0.5) * 0.08, "car@piazza");
+    if (car) sink.vc(carGeometry(carKinds[k], colour), trs(car.x, car.y, car.z, car.yaw));
   }
   // Parking bay lines.
   for (let k = 0; k <= 4; k++) {
@@ -956,52 +1004,14 @@ export function* villageSteps(ctx: SiteContext, spec: VillageSpec): KitSteps<Vil
   }
 
   yield* pace.tick();
-  // --- Entry boards both ends (right side for each direction of travel).
-  let boardMat: THREE.MeshToonMaterial | null = null;
-  const atlas = entryAtlas(name, style);
-  const boardGeos: Geo[] = [];
-  for (const [s, dir] of [
-    [sA - 6, 1],
-    [sB + 6, -1],
-  ] as [number, number][]) {
-    if (s < 0 || s > sampler.length) continue;
-    const fr = frameAt(s, half + 1.4, dir, undefined);
-    const gy = heightAt(fr.x, fr.z);
-    const yaw = Math.atan2(-fr.tx * dir, -fr.tz * dir);
-    const m = trs(fr.x, gy, fr.z, yaw);
-    for (const x of [-0.75, 0.75]) sink.vc(pbox(0.08, 2.6, 0.08, "#8b96a3", x, 0, -0.06), m);
-    sink.vc(pbox(2.3, 0.9, 0.05, "#c7ccd6", 0, 1.75, -0.1), m);
-    const g = new THREE.PlaneGeometry(2.2, 0.82);
-    g.translate(0, 2.2, -0.07);
-    boardGeos.push(g.applyMatrix4(m));
-  }
-  if (atlas && boardGeos.length) {
-    boardMat = toonMaterial({ map: atlas }, { thickness: 0 });
-    const pos: number[] = [];
-    const uv: number[] = [];
-    const nrm: number[] = [];
-    for (const g0 of boardGeos) {
-      const g = g0.toNonIndexed();
-      pos.push(...(g.attributes.position.array as Float32Array));
-      uv.push(...(g.attributes.uv.array as Float32Array));
-      nrm.push(...(g.attributes.normal.array as Float32Array));
-    }
-    const bg = new THREE.BufferGeometry();
-    bg.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
-    bg.setAttribute("uv", new THREE.Float32BufferAttribute(uv, 2));
-    bg.setAttribute("normal", new THREE.Float32BufferAttribute(nrm, 3));
-    const bm = new THREE.Mesh(bg, boardMat);
-    bm.name = "village-entry-boards";
-    root.add(bm);
-  }
-
+  // (No entry boards of its own: the signage plan's place-name signs stand at the village's limits, render/workers/signagePlan.ts.)
   yield* pace.tick();
   // --- Locals: chatting by the fountain, sitting on the steps, at the café.
   const folk: FolkSpec[] = [];
   const addFolk = (lx: number, lz: number, yaw: number, anim: CrowdAnim) => {
     const p = piazzaLocal(lx, lz);
     if (ctx.roadDistance && ctx.roadDistance(p.x, p.z) < 0.6) return;
-    folk.push({ x: p.x, y: y0, z: p.z, yaw: pz.yaw + yaw, anim });
+    folk.push({ x: p.x, y: standY(p.x, p.z), z: p.z, yaw: pz.yaw + yaw, anim });
   };
   addFolk(-3.2, 1.8, 2.6, CrowdAnim.Idle);
   addFolk(-2.4, 2.6, -2.8, CrowdAnim.Idle);
@@ -1023,21 +1033,6 @@ export function* villageSteps(ctx: SiteContext, spec: VillageSpec): KitSteps<Vil
   const rr = rightOf(f.tx, f.tz);
   const sprintMarker = { x: f.x + rr.x * (half + 0.8), y: f.y, z: f.z + rr.z * (half + 0.8), heading: Math.atan2(f.tx, f.tz), s: sSprint, side: 1 as const };
 
-  const build = finishBuild(root, (time) => tickPlateau(time), boardMat ? [boardMat] : [], [atlas]);
+  const build = finishBuild(root, (time) => tickPlateau(time), [], []);
   return { ...build, sprintMarker, footprints, range: [sA, sB], piazza: { x: pz.x, y: y0, z: pz.z } };
-}
-
-function doubleFace(g: Geo): Geo {
-  const c = g.clone();
-  const p = c.attributes.position.array as Float32Array;
-  const col = c.attributes.color.array as Float32Array;
-  for (let i = 0; i < p.length; i += 9) {
-    for (let k = 0; k < 3; k++) {
-      [p[i + 3 + k], p[i + 6 + k]] = [p[i + 6 + k], p[i + 3 + k]];
-      [col[i + 3 + k], col[i + 6 + k]] = [col[i + 6 + k], col[i + 3 + k]];
-    }
-  }
-  c.deleteAttribute("normal");
-  c.computeVertexNormals();
-  return c;
 }

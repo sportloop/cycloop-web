@@ -1,4 +1,10 @@
+import { smoothstep } from "../../../core/math";
 import * as THREE from "three";
+import { LineIndex, type Zebra } from "../sidewalk";
+import { Hardscape } from "../hardscape";
+import { drawnGround } from "../drawnGround";
+import { registerWalkable } from "../../walkable";
+import { zebraMesh } from "../zebra";
 import { runSteps, type KitSteps } from "../steps";
 import { createRng } from "../../../core/math";
 import { bakedMaterial, clothMaterial } from "../../props/kit";
@@ -108,6 +114,69 @@ export function* marketTownSteps(ctx: SiteContext, spec: MarketTownSpec): KitSte
     corr.add(roads[roads.length - 1], half);
     yield;
   }
+  // The town's walkable hardscape (render/mainland/hardscape.ts): ONE surface along every street in
+  // town — kerbed against every carriageway (the town's streets and any other road running in, known
+  // by distance), ending in a skirt at the house fronts / the square / the town's edge, with a zebra
+  // and dished kerbs wherever a walking line crosses a mouth. Built first: house floors and street
+  // furniture stand on it.
+  const KERB = rw / 2 + 0.15;
+  const BACK = half + walk;
+  const townIdx = new LineIndex(16);
+  roads.forEach((r, i) => townIdx.add(i, r.xs, r.zs));
+  const squareOut = (x: number, z: number) => {
+    const l = toL(x, z);
+    return Math.max(Math.abs(l.u) - W / 2, Math.abs(l.v) - D / 2);
+  };
+  const outer = (x: number, z: number) => {
+    let band = -Infinity;
+    townIdx.near(x, z, BACK + 12, (_i, d) => {
+      band = Math.max(band, BACK - d);
+    });
+    if (band === -Infinity) band = -12;
+    return Math.min(band, radius + 4 - Math.hypot(x - cx, z - cz), squareOut(x, z));
+  };
+  const preHard = new Hardscape({
+    lines: roads.map((r) => ({ xs: r.xs, zs: r.zs, ys: r.ys, kerb: KERB, walk: BACK - KERB })),
+    ground: drawnGround(ctx.heightAt),
+    outer,
+    carriage: ctx.roadDistance ? (x, z) => ({ c: ctx.roadDistance!(x, z) - 0.15, level: ctx.roadSurface?.(x, z) ?? null }) : undefined,
+    rise: 0.15,
+    blend: 2,
+    // Flush with the square where the pavement runs into it (a 2.5 m ramp down to the plaza's level).
+    meet: (x, z) => {
+      const d = squareOut(x, z);
+      return d > 2.5 ? null : { y: ctx.heightAt(x, z) + 0.04, w: 1 - smoothstep(0, 2.5, d) };
+    },
+  });
+  const townZebras: Zebra[] = [];
+  for (const r of roads) {
+    yield;
+    const pts: { x: number; z: number }[] = [];
+    for (let d = 0; d <= r.length; d += 2) {
+      const s = samplePath(r, d);
+      if (Math.hypot(s.x - cx, s.z - cz) < radius) pts.push(s);
+    }
+    for (const z of preHard.crossingsAlong(pts, KERB + (BACK - KERB) / 2, [-1, 1], 30)) {
+      const mx = (z.ax + z.bx) / 2;
+      const mz = (z.az + z.bz) / 2;
+      // Both ends on the town's pavement (not into the square or past the town's edge).
+      if (outer(z.ax, z.az) < 0.3 || outer(z.bx, z.bz) < 0.3 || inSquare(mx, mz, 1)) continue;
+      if (townZebras.some((q) => Math.hypot((q.ax + q.bx) / 2 - mx, (q.az + q.bz) / 2 - mz) < 4)) continue;
+      townZebras.push(z);
+    }
+  }
+  const hard = preHard.withCrossings(townZebras);
+  registerWalkable({
+    id: "market-town",
+    x0: cx - radius - 12,
+    x1: cx + radius + 12,
+    z0: cz - radius - 12,
+    z1: cz + radius + 12,
+    // The square is paved at the ground (+4 cm, the plaza mesh); the streets' pavements are the hardscape.
+    top: (x, z) => (inSquare(x, z, 0) ? ctx.heightAt(x, z) + 0.04 : hard.walkTop(x, z)),
+    hard,
+  });
+
   const occ = new Occupancy();
   const baker = new KitBaker(200);
   const windows: WindowQuad[] = [];
@@ -184,7 +253,7 @@ export function* marketTownSteps(ctx: SiteContext, spec: MarketTownSpec): KitSte
           roadY = n.y;
         }
       }
-      frontGround = Math.max(roadY, ctx.heightAt(fx, fzz)) + 0.15;
+      frontGround = hard.walkTop(fx, fzz) ?? Math.max(roadY, ctx.heightAt(fx, fzz)) + 0.15;
     }
     const lot = lotLevel(ctx, x, z, ry, w, d, frontGround);
     if (!lot) return false;
@@ -401,77 +470,33 @@ export function* marketTownSteps(ctx: SiteContext, spec: MarketTownSpec): KitSte
       const z = s.z + s.tx * side * off;
       if (!corr.clear(x, z, 0.3, 0.2) || !occ.free(x, z, 0.4)) continue;
       // Arm (+Z of the prop) reaches over the road.
-      lamps.push(placeLamp(baker, "harbour-street-lamp", rng, x, Math.max(s.y, ctx.heightAt(x, z)) + 0.14, z, yawFacing(s.tz * side, -s.tx * side)));
+      if (hard.kerbDistance(x, z) < 0.3) continue;
+      lamps.push(placeLamp(baker, "harbour-street-lamp", rng, x, hard.walkTop(x, z) ?? Math.max(s.y, ctx.heightAt(x, z)) + 0.14, z, yawFacing(s.tz * side, -s.tx * side)));
       occ.add(x, z, 0.4);
       yield;
     }
   }
 
-  // Pavements along the streets in town (kerbed, pale stone).
+  // Pavements along the streets in town (kerbed, pale stone): the hardscape built above, meshed once.
   yield;
   {
-    const parts: Geo[] = [];
-    const pave = new THREE.Color("#ddd1bb");
-    const kerb = new THREE.Color("#b9ab93");
-    const gutter = new THREE.Color("#9d958a");
-    const quad = (a: number[], b: number[], c: number[], d: number[], col: THREE.Color, out: number[], cols: number[]) => {
-      for (const p of [a, b, c, a, c, d]) {
-        out.push(p[0], p[1], p[2]);
-        cols.push(col.r, col.g, col.b);
+    const pos: number[] = [];
+    const cols: number[] = [];
+    const c = new THREE.Color();
+    const tris = hard.meshSteps(cx - radius - 12, cz - radius - 12, cx + radius + 12, cz + radius + 12, (a, b, cc, hex) => {
+      c.set(hex);
+      for (const p of [a, b, cc]) {
+        pos.push(p[0], p[1], p[2]);
+        cols.push(c.r, c.g, c.b);
       }
-    };
-    for (const road of roads) {
-      for (const side of [-1, 1]) {
-        yield;
-        const pos: number[] = [];
-        const cols: number[] = [];
-        let prev: number[][] | null = null;
-        for (let d = 0; d <= road.length; d += 2) {
-          const s = samplePath(road, d);
-          const inTown = Math.hypot(s.x - cx, s.z - cz) < radius + 4 && !inSquare(s.x, s.z, 0);
-          if (!inTown) {
-            prev = null;
-            continue;
-          }
-          const nx = -s.tz * side;
-          const nz = s.tx * side;
-          const ix = s.x + nx * half;
-          const iz = s.z + nz * half;
-          const ox = s.x + nx * (half + walk);
-          const oz = s.z + nz * (half + walk);
-          const top = Math.max(s.y, ctx.heightAt(ox, oz)) + 0.15;
-          const gx = s.x + nx * (rw / 2 - 0.05);
-          const gz = s.z + nz * (rw / 2 - 0.05);
-          const ring = [
-            [gx, s.y + 0.075, gz],
-            [ix, s.y + 0.075, iz],
-            [ix, s.y - 0.35, iz],
-            [ix, top, iz],
-            [ox, top, oz],
-            [ox, Math.min(top, ctx.heightAt(ox, oz)) - 0.2, oz],
-          ];
-          if (prev) {
-            // Keep the strip's outward faces consistent whichever side it is on.
-            const f = side < 0;
-            const q = (a: number[], b: number[], c: number[], e: number[], col: THREE.Color) => (f ? quad(a, b, c, e, col, pos, cols) : quad(a, e, c, b, col, pos, cols));
-            q(prev[0], ring[0], ring[1], prev[1], gutter);
-            q(prev[2], ring[2], ring[3], prev[3], kerb);
-            q(prev[3], ring[3], ring[4], prev[4], pave);
-            q(prev[4], ring[4], ring[5], prev[5], kerb);
-          }
-          prev = ring;
-        }
-        if (!pos.length) continue;
-        const g = new THREE.BufferGeometry();
-        g.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
-        g.setAttribute("color", new THREE.Float32BufferAttribute(cols, 3));
-        g.computeVertexNormals();
-        parts.push(g);
-      }
-    }
-    for (const p of parts) {
-      yield;
-      baker.geo(p, undefined, "solid", bakedMaterial(), false);
+    }, { top: () => "#ddd1bb", kerb: "#b9ab93", face: "#b9ab93", tactile: "#c9a86e", skirt: "#b9ab93" });
+    yield* tris;
+    if (pos.length) {
+      const g = new THREE.BufferGeometry();
+      g.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
+      g.setAttribute("color", new THREE.Float32BufferAttribute(cols, 3));
+      g.computeVertexNormals();
+      baker.geo(g, undefined, "solid", bakedMaterial(), false);
     }
   }
   yield;
@@ -548,6 +573,8 @@ export function* marketTownSteps(ctx: SiteContext, spec: MarketTownSpec): KitSte
   yield;
   const built = yield* baker.buildSteps("market-town");
   const root = built.root;
+  const zm = zebraMesh(townZebras, ctx.roadSurface);
+  if (zm) root.add(zm);
   root.add(plaza);
   yield;
   const win = buildWindowGlow(windows, "market-town-windows");

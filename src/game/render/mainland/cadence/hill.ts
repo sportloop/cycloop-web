@@ -2,13 +2,17 @@ import * as THREE from "three";
 import { createRng } from "../../../core/math";
 import { bakedGlowMaterial, bakedMaterial } from "../../props/kit";
 import { cypressTree, oliveTree } from "../../props/vegetation";
-import { KitBaker, kitLod, keepOutSteps, lotLevel, meshStats, Occupancy, type KitLamp } from "../castle/common";
+import { addKitTrees } from "../../flora";
+import { BUILDING_RULES, footprintGround, registerBuilding } from "../standalone";
+import { CROWN } from "../../flora/spacing";
+import { KitBaker, kitLod, keepOutSteps, meshStats, Occupancy, type KitLamp } from "../castle/common";
 import { buildWindowGlow, type WindowQuad } from "../castle/windows";
 import { nightFactor, trs } from "../plateau/common";
 import type { KitSteps } from "../steps";
 import type { KitBuild, PathXZ, SiteContext } from "../types";
 import { buildingFar, buildingNear, buildingSpec, type LocalLit } from "./buildings";
 import { cityLamp, lampRecord } from "./landmarks";
+import { hardscapeTop } from "../../walkable";
 import { Mesher, type V } from "./mesher";
 
 /**
@@ -83,8 +87,14 @@ export function* hillSteps(ctx: SiteContext, spec: HillSpec): KitSteps<HillBuild
       if (!roadClear(x + u * w * c + v * d * s, z - u * w * s + v * d * c, 0.5)) return false;
     const fg = frontGround ?? H(x + s * (d / 2 + 1), z + c * (d / 2 + 1));
     if (fg < spec.minY) return false;
-    const lvl = lotLevel(ctx, x, z, yaw, w, d, fg, { maxStep: 1.6, backBury: 3.2, maxPlinth: 6 });
-    if (!lvl) return false;
+    // The floor clears the ground under the whole footprint (no back wall dug
+    // into the hill, BUILDING_RULES.dug); downhill it stands on a stone socle —
+    // a raised ground floor, as Riviera villas do — at most `maxStep` over the
+    // street in front.
+    const g = footprintGround(H, x, z, w, d, yaw);
+    const ly = Math.max(fg + 0.12, g.hi - BUILDING_RULES.dug * 0.75);
+    if (ly - 0.12 - fg > 2.4 || ly - g.lo > 6) return false;
+    const lvl = { y: ly, lo: g.lo };
     const spec2 = buildingSpec(rng, w, d, 2 + (rng() < 0.45 ? 1 : 0), "riviera", false);
     spec2.left = true;
     spec2.right = true;
@@ -98,18 +108,24 @@ export function* hillSteps(ctx: SiteContext, spec: HillSpec): KitSteps<HillBuild
     const seed = (spec2.seed % 1000) / 1000;
     for (const wq of lit) windows.push({ x: x + wq.x * c + wq.z * s, y: lvl.y + wq.y, z: z - wq.x * s + wq.z * c, yaw: yaw + wq.yaw, w: wq.w, h: wq.h, kind: wq.kind, seed });
     occ.add(x, z, r);
+    registerBuilding({ name: "hill villa", x, z, w, d, yaw, floor: lvl.y, terraced: "Riviera villa on a stone terrace stepped into the hill" });
     // Garden: a cypress or an olive beside the house.
     if (rng() < 0.7) {
       const gx = x + c * (w / 2 + 2.5) * (rng() < 0.5 ? -1 : 1);
       const gz = z - s * (w / 2 + 2.5);
-      if (roadClear(gx, gz, 1)) gardenTree(gx, H(gx, gz), gz);
+      if (roadClear(gx, gz, 1)) gardenTree(gx, hardscapeTop(gx, gz) ?? H(gx, gz), gz);
     }
     return true;
   };
   const trees = { cypress: cypressTree(), olive: oliveTree() };
   const gardenTree = (x: number, y: number, z: number) => {
-    const t = rng() < 0.6 ? trees.cypress : trees.olive;
-    trs(x, y - 0.1, z, rng() * 6.28, 0, 0, 0.8 + rng() * 0.4, m4);
+    const cypress = rng() < 0.6;
+    const t = cypress ? trees.cypress : trees.olive;
+    const yaw = rng() * 6.28;
+    const sc = 0.8 + rng() * 0.4;
+    trs(x, y - 0.1, z, yaw, 0, 0, sc, m4);
+    // Registered so the scattered trees keep their crowns clear (flora/spacing.ts).
+    addKitTrees("cadence-hill", [{ x, z, r: (cypress ? CROWN.cypress! : CROWN.olive!) * sc }]);
     baker.geo((t.mid ?? t.lo).clone(), m4, "near");
     baker.geo(t.lo.clone(), m4, "far", bakedMaterial(), false);
   };
@@ -146,13 +162,20 @@ export function* hillSteps(ctx: SiteContext, spec: HillSpec): KitSteps<HillBuild
         lampAcc = 0;
         flip = -flip;
         const off = r.half + 1.3;
+        // Stand on the drawn ground; where the ground falls away from the road
+        // (an embankment) try the other verge, and skip the lamp when both drop.
+        const road = p[i].y ?? H(p[i].x, p[i].z);
+        const fits = (f: number) => H(p[i].x - tz * f * off, p[i].z + tx * f * off) > road - 0.5;
+        if (!fits(flip)) flip = -flip;
         const x = p[i].x - tz * flip * off;
         const z = p[i].z + tx * flip * off;
-        const y = Math.max(p[i].y ?? 0, H(x, z)) + 0.08;
+        if (!fits(flip)) continue;
+        // On the city's pavement where the climb runs into it (render/walkable.ts), else the verge.
+        const y = hardscapeTop(x, z) ?? H(x, z) + 0.08;
         const yaw = Math.atan2(tz * flip, -tx * flip);
         trs(x, y, z, yaw, 0, 0, 1, m4);
         baker.geo(L.pole.clone(), m4, "detail");
-        baker.geo(L.glow.clone(), m4, "solid", bakedGlowMaterial(), false);
+        baker.geo(L.glow.clone(), m4, "detail", bakedGlowMaterial(), false);
         for (const h of L.heads) lamps.push(lampRecord(x, y, z, yaw, h, 14, 2.6));
       }
       if (++n % 60 === 0) yield;
@@ -220,19 +243,24 @@ export function* hillSteps(ctx: SiteContext, spec: HillSpec): KitSteps<HillBuild
   {
     const S = spec.summit;
     const y = H(S.x, S.z) + 0.05;
+    // A level plaza shaped to the knoll: its rim comes in where the ground
+    // falls away (the climb passes the south-east side in a 10 m cutting —
+    // a 22 m disc overhung it) and a retaining wall runs down into the ground.
+    const rim = belvedereRim((x, z) => H(S.x + x, S.z + z) - y, (x, z) => ctx.roadDistance(S.x + x, S.z + z));
     const m = new Mesher();
     const glow = new Mesher();
-    belvedere(m, glow, rng);
+    belvedere(m, glow, rng, rim, (x, z) => H(S.x + x, S.z + z) - y);
     const M = trs(S.x, y, S.z, 0);
     baker.geo(m.geometry(M), undefined, "solid");
     baker.geo(glow.geometry(M), undefined, "solid", bakedGlowMaterial(), false);
     for (let k = 0; k < 6; k++) {
       const a = (k / 6) * Math.PI * 2;
-      const x = S.x + Math.cos(a) * 15;
-      const z = S.z + Math.sin(a) * 15;
+      const lr = Math.min(15, rim.at(a) - 2);
+      const x = S.x + Math.cos(a) * lr;
+      const z = S.z + Math.sin(a) * lr;
       trs(x, y, z, a + Math.PI, 0, 0, 1, m4);
       baker.geo(L.pole.clone(), m4, "detail");
-      baker.geo(L.glow.clone(), m4, "solid", bakedGlowMaterial(), false);
+      baker.geo(L.glow.clone(), m4, "detail", bakedGlowMaterial(), false);
       for (const h of L.heads) lamps.push(lampRecord(x, y, z, a + Math.PI, h, 14, 2.4));
     }
     // The column statue is floodlit at night.
@@ -273,18 +301,61 @@ function lampGeo() {
 }
 
 /** Belvédère terrace (local, centred, ground y 0): paving, balustrade, telescopes, benches, kiosk, column statue. */
-function belvedere(m: Mesher, glow: Mesher, rng: () => number) {
+type Rim = { n: number; r: Float32Array; at(a: number): number };
+
+/**
+ * The Belvédère's rim radius per direction (local to the summit, y relative to
+ * the plaza): out to 22 m, but no further than where the ground has dropped
+ * 2 m below the plaza or comes within 5 m of a road; smoothed so the
+ * balustrade curves.
+ */
+function belvedereRim(ground: (x: number, z: number) => number, road: (x: number, z: number) => number): Rim {
+  const n = 48;
+  const raw = new Float32Array(n);
+  for (let i = 0; i < n; i++) {
+    const a = ((i + 0.5) / n) * Math.PI * 2;
+    const ux = Math.cos(a);
+    const uz = Math.sin(a);
+    let r = 8;
+    for (let t = 8; t <= 22; t += 0.5) {
+      if (ground(ux * t, uz * t) < -2 || road(ux * t, uz * t) < 5) break;
+      r = t;
+    }
+    raw[i] = r;
+  }
+  // Min over neighbours (never wider than allowed), then a light average.
+  const lo = raw.map((_, i) => Math.min(raw[(i + n - 1) % n], raw[i], raw[(i + 1) % n]));
+  const r = lo.map((_, i) => (lo[(i + n - 1) % n] + 2 * lo[i] + lo[(i + 1) % n]) / 4).map((v, i) => Math.min(v, raw[i]));
+  return {
+    n,
+    r,
+    at(a: number) {
+      const u = ((((a / (Math.PI * 2)) * n - 0.5) % n) + n) % n;
+      const i = Math.floor(u);
+      const f = u - i;
+      return r[i] * (1 - f) + r[(i + 1) % n] * f;
+    },
+  };
+}
+
+function belvedere(m: Mesher, glow: Mesher, rng: () => number, rim: Rim, ground: (x: number, z: number) => number) {
   const R = 22;
-  const n = 24;
-  // Paved terrace (slightly raised disc) + balustrade round the rim.
+  const n = rim.n;
+  // Paved terrace (level plaza) + retaining wall down into the ground + balustrade round the rim.
   for (let i = 0; i < n; i++) {
     const a0 = (i / n) * Math.PI * 2;
     const a1 = ((i + 1) / n) * Math.PI * 2;
-    const p0: V = [Math.cos(a0) * R, 0.35, Math.sin(a0) * R];
-    const p1: V = [Math.cos(a1) * R, 0.35, Math.sin(a1) * R];
+    const r0 = rim.at(a0);
+    const r1 = rim.at(a1);
+    const p0: V = [Math.cos(a0) * r0, 0.35, Math.sin(a0) * r0];
+    const p1: V = [Math.cos(a1) * r1, 0.35, Math.sin(a1) * r1];
     m.tri([0, 0.35, 0], p1, p0, i % 2 ? "#e4dccb" : "#d9cfbb");
-    m.quad([p1[0], -2, p1[2]], [p0[0], -2, p0[2]], [p0[0], 0.35, p0[2]], [p1[0], 0.35, p1[2]], "#d8c6a3");
-    if (i % 6 === 2) continue; // openings for the steps / paths
+    const g0 = Math.min(-0.6, ground(p0[0], p0[2]) - 0.6);
+    const g1 = Math.min(-0.6, ground(p1[0], p1[2]) - 0.6);
+    m.quad([p1[0], g1, p1[2]], [p0[0], g0, p0[2]], [p0[0], 0.35, p0[2]], [p1[0], 0.35, p1[2]], "#d8c6a3");
+    // Coping band on the wall's top.
+    m.quad([p1[0] * 1.004, 0.2, p1[2] * 1.004], [p0[0] * 1.004, 0.2, p0[2] * 1.004], [p0[0] * 1.004, 0.4, p0[2] * 1.004], [p1[0] * 1.004, 0.4, p1[2] * 1.004], "#efe5d2");
+    if (i % 12 === 4) continue; // openings for the steps / paths
     // Balusters + handrail.
     for (let k = 0; k < 3; k++) {
       const t = k / 3;
@@ -303,18 +374,20 @@ function belvedere(m: Mesher, glow: Mesher, rng: () => number) {
   m.bar([-1.2, 18.6, 0], [1.2, 18.6, 0], 0.3, "#e9b43c");
   // Telescopes on the harbour side (east / south-east), benches round the rim.
   for (const a of [-0.5, 0, 0.5, 1.0]) {
-    const x = Math.cos(a) * (R - 2.5);
-    const z = Math.sin(a) * (R - 2.5);
+    const x = Math.cos(a) * (rim.at(a) - 2.5);
+    const z = Math.sin(a) * (rim.at(a) - 2.5);
     m.prism(x, 0.35, z, 0.08, 1.1, 5, "#2c3a46");
     m.bar([x - Math.cos(a) * 0.3, 1.55, z - Math.sin(a) * 0.3], [x + Math.cos(a) * 0.5, 1.7, z + Math.sin(a) * 0.5], 0.22, "#3b8f6a");
   }
   for (let k = 0; k < 8; k++) {
     const a = Math.PI * 0.7 + (k / 8) * Math.PI * 1.2;
-    const x = Math.cos(a) * (R - 3);
-    const z = Math.sin(a) * (R - 3);
+    const x = Math.cos(a) * (rim.at(a) - 3);
+    const z = Math.sin(a) * (rim.at(a) - 3);
     const b = new Mesher();
     b.box(-0.9, 0.9, 0.42, 0.5, -0.22, 0.22, "#7a4b2a", 0b110111);
     b.box(-0.9, 0.9, 0.55, 0.9, 0.2, 0.25, "#7a4b2a", 0b110011);
+    // Iron legs (the seat stood 0.4 m clear of the terrace on nothing).
+    for (const lx of [-0.75, 0.75]) b.box(lx - 0.05, lx + 0.05, 0, 0.42, -0.2, 0.22, "#2c3a46", 0b111111);
     const g = b.geometry(trs(x, 0.35, z, -a - Math.PI / 2));
     const P = g.attributes.position.array as Float32Array;
     const N = g.attributes.normal.array as Float32Array;
@@ -326,11 +399,12 @@ function belvedere(m: Mesher, glow: Mesher, rng: () => number) {
     }
   }
   // Kiosk café with parasols on the west side.
-  m.box(-R + 3, -R + 9, 0.35, 3.3, -3, 3, "#f4f1ea", 0b110011);
-  m.quad([-R + 2.4, 3.3, 3.6], [-R + 9.6, 3.3, 3.6], [-R + 9.6, 3.9, -3.6], [-R + 2.4, 3.9, -3.6], "#2f6f9f");
-  glow.quad([-R + 9.02, 1.2, 2.2], [-R + 9.02, 1.2, -2.2], [-R + 9.02, 2.6, -2.2], [-R + 9.02, 2.6, 2.2], "#ffe2a8");
+  const Rw = Math.min(R, rim.at(Math.PI - 0.15), rim.at(Math.PI), rim.at(Math.PI + 0.15));
+  m.box(-Rw + 3, -Rw + 9, 0.35, 3.3, -3, 3, "#f4f1ea", 0b110011);
+  m.quad([-Rw + 2.4, 3.3, 3.6], [-Rw + 9.6, 3.3, 3.6], [-Rw + 9.6, 3.9, -3.6], [-Rw + 2.4, 3.9, -3.6], "#2f6f9f");
+  glow.quad([-Rw + 9.02, 1.2, 2.2], [-Rw + 9.02, 1.2, -2.2], [-Rw + 9.02, 2.6, -2.2], [-Rw + 9.02, 2.6, 2.2], "#ffe2a8");
   for (let k = 0; k < 3; k++) {
-    const x = -R + 13 + (rng() - 0.5) * 2;
+    const x = -Rw + 13 + (rng() - 0.5) * 2;
     const z = -6 + k * 6;
     m.prism(x, 0.35, z, 0.05, 2.3, 4, "#ece6da");
     m.prism(x, 2.2, z, 1.6, 0.5, 8, k % 2 ? "#e2483d" : "#f4f1ea", true, 0.1);

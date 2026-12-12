@@ -53,6 +53,12 @@ export type StadiumSpec = {
   crowd?: number;
   /** Banner text. Default "PORT CADENCE". */
   name?: string;
+  /**
+   * Drawn road surface height at a point (null off the roads). The tunnel
+   * floor is kept just under it where a road runs through, so the floor ramp
+   * doesn't stand proud of the road that rides it.
+   */
+  roadY?: (x: number, z: number) => number | null;
 };
 
 export type VelodromeTrack = {
@@ -492,8 +498,9 @@ export function buildStadium(ctx: SiteContext, spec: StadiumSpec): StadiumBuild 
     if (inTunnel(i, j, backO)) {
       // Lintel over the tunnel mouth (portal height from that tunnel's own floor).
       const tt = tunnelAt(i, j, backO);
-      pushQ(A(i, backO, gi + TUN_H + top(tt) - y0), A(j, backO, gj + TUN_H + top(tt) - y0), A(j, backO, ytb + 1.1), A(i, backO, yt + 1.1), backHex);
-    } else pushQ(A(j, backO, gj), A(i, backO, gi), A(i, backO, yt + 1.1), A(j, backO, ytb + 1.1), backHex);
+      pushQ(A(i, backO, gi + TUN_H + top(tt) - y0), A(j, backO, gj + TUN_H + top(tt) - y0), A(j, backO, ytb), A(i, backO, yt), backHex);
+    } else pushQ(A(j, backO, gj), A(i, backO, gi), A(i, backO, yt), A(j, backO, ytb), backHex);
+    // (The wall stops under the top rail's band: the two in one plane, double-sided, would z-fight.)
   }
   {
     const g = new THREE.BufferGeometry();
@@ -518,8 +525,12 @@ export function buildStadium(ctx: SiteContext, spec: StadiumSpec): StadiumBuild 
     const len = backO - oOut + 14;
     for (let d = 0; d <= len; d += 2) {
       const o = oOut + d;
-      const y = d < 4 ? edgeY : THREE.MathUtils.lerp(edgeY, y0 + 0.1, THREE.MathUtils.clamp((d - 4) / (len - 8), 0, 1));
-      tPath.push({ x: p.x + w.x * o, y, z: p.z + w.z * o });
+      let y = d < 4 ? edgeY : THREE.MathUtils.lerp(edgeY, y0 + 0.1, THREE.MathUtils.clamp((d - 4) / (len - 8), 0, 1));
+      const x = p.x + w.x * o;
+      const z = p.z + w.z * o;
+      const ry = spec.roadY?.(x, z);
+      if (ry != null) y = Math.min(y, ry - 0.03);
+      tPath.push({ x, y, z });
     }
     tPath.reverse(); // outside → track
     for (let k = 0; k + 1 < tPath.length; k++) {
@@ -542,7 +553,13 @@ export function buildStadium(ctx: SiteContext, spec: StadiumSpec): StadiumBuild 
     const pm = trs(pp.x, py, pp.z, yaw);
     void t;
     sink.vc(mergeParts([pbox(TUN_W + 5.4, 0.8, 0.5, "#26406e", 0, TUN_H + top(tunnelIdx) - y0 + 0.1, 0), ...[-1, 1].map((s) => pbox(2.7, TUN_H + top(tunnelIdx) - y0 + 0.1, 0.5, "#26406e", s * (TUN_W / 2 + 1.35), 0, 0)), at(textGeometry("VELODROME", 0.5, "#f6c945", 0.5), 0, TUN_H + top(tunnelIdx) - y0 + 0.25, 0.26)]), pm);
-    sink.night(nightPool(pp.x + w.x * 5, py, pp.z + w.z * 5, 7, "#7a5a2c", 0.1, heightAt));
+    // Where a road runs out of the tunnel the pool is a smaller one lying on it
+    // (the pool's centre-to-rim triangles would otherwise span the road's cutting).
+    const cx = pp.x + w.x * 5;
+    const cz = pp.z + w.z * 5;
+    const onRoad = spec.roadY?.(cx, cz) != null;
+    const poolY = (x: number, z: number) => Math.min(heightAt(x, z), spec.roadY?.(x, z) ?? Infinity);
+    sink.night(nightPool(cx, py, cz, onRoad ? 3.2 : 7, "#7a5a2c", 0.1, onRoad ? poolY : heightAt));
   }
   const tPath = tPaths[0];
   const entrance = { outside: tPath[0], inside: tPath[tPath.length - 1], path: tPath, trackIndex: tunnelIdx };
@@ -691,7 +708,21 @@ export function buildStadium(ctx: SiteContext, spec: StadiumSpec): StadiumBuild 
   // Night: soft pools over the track and infield (one additive mesh).
   for (let i = 0; i < n; i += 24) {
     const p = at3(i, 0, 0);
-    sink.night(nightPool(p.x, p.y + 0.05, p.z, 20, "#8a7c5c", 0.25));
+    // Flat pools: shrink one that would reach out over a road dropping away
+    // from the tunnels (it would hang over the tarmac).
+    let r = 20;
+    const over = (rr: number) => {
+      for (let k = 0; k < 24; k++) {
+        const a = (k / 24) * Math.PI * 2;
+        for (const f of [0.5, 1]) {
+          const ry = spec.roadY?.(p.x + Math.cos(a) * rr * f, p.z + Math.sin(a) * rr * f);
+          if (ry != null && ry < p.y + 0.05) return true;
+        }
+      }
+      return false;
+    };
+    while (r > 6 && spec.roadY && over(r)) r -= 2;
+    sink.night(nightPool(p.x, p.y + 0.05, p.z, r, "#8a7c5c", 0.25));
   }
   sink.night(nightPool(cx, y0 + 0.2, cz, 42, "#5a5440", 0.25));
 

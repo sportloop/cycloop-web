@@ -4,6 +4,7 @@ import { at, mergeParts, paint, paintBy, prep, textGeometry, type Geo } from "..
 import { PROP_ENV, bakedMaterial, pbox, pcyl, rbox, withSway } from "../../props/kit";
 import { setOutline, toonGradient } from "../../toon";
 import type { KitBuild, SiteContext } from "../types";
+import { registerBuilding } from "../standalone";
 import { mergeSteps } from "../castle/common";
 import { runSteps, type KitSteps } from "../steps";
 import { Sink, finishBuild, nightPool, nightQuad, tickPlateau, trs, type Vec2 } from "./common";
@@ -340,6 +341,7 @@ export function* airfieldSteps(ctx: SiteContext, spec: AirfieldSpec): KitSteps<A
   const hRange = { lo: Math.min(Hw(uB - 12, vB), Hw(uB + 12, vB + side * 20)), hi: Math.max(Hw(uB - 12, vB), Hw(uB + 12, vB + side * 20)) };
   const hy = Hw(uB, vB + side * 8);
   const hM = trs(hp.x, hy, hp.z, toStrip);
+  registerBuilding({ name: "airfield hangar", x: hp.x, z: hp.z, w: 21, d: 25, yaw: toStrip, floor: hy });
   sink.vc(mergeParts([hangar(), pbox(21, Math.max(0.3, hy - hRange.lo + 0.4), 25, "#b9b6ad", 0, -Math.max(0.3, hy - hRange.lo + 0.4) - 0.2, 0)]), hM);
   // A plane half inside, nose out.
   sink.vc(lightAircraftGeometry("#f6f4ee", "#26406e"), trs(0, 0, 6).premultiply(hM));
@@ -348,6 +350,7 @@ export function* airfieldSteps(ctx: SiteContext, spec: AirfieldSpec): KitSteps<A
   const cp = W(uB + 30, vB + side * 4);
   const cy = heightAt(cp.x, cp.z);
   const club = clubhouse();
+  registerBuilding({ name: "airfield club house", x: cp.x, z: cp.z, w: 12, d: 7, yaw: toStrip, floor: cy });
   const cM = trs(cp.x, cy, cp.z, toStrip);
   sink.vc(club.geo, cM);
   for (const w of club.windows) sink.night(nightQuad(w.x, w.y, w.z, w.ry, w.w, w.h, "#ffb45a", 0.3 + rng() * 0.2).applyMatrix4(cM));

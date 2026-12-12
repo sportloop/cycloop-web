@@ -1,6 +1,6 @@
 import * as THREE from "three";
 import { addShaderPatch, toonVertexColors } from "../../toon";
-import { floraMaterial } from "../../flora";
+import { addKitTrees, floraMaterial } from "../../flora";
 import { bakeSway, floraCamUniform, windDepthMaterial } from "../../flora/wind";
 import { oliveTree, vineRow, ROW_SEGMENT } from "../../props/vegetation";
 import { pbox, pcyl, rbox } from "../../props/kit";
@@ -510,6 +510,7 @@ export function buildVineyardTerraces(ctx: SiteContext, spec: VineyardSpec): Kit
 
   // Olives (instanced, swaying).
   if (olives.length) {
+    addKitTrees("vineyard", olives.map((o) => ({ x: o.x, z: o.z, r: 2.4 * o.s })));
     const ot = oliveTree();
     const og = bakeSway(ot.hi, ot.canopyBase, ot.height, 0.22);
     ot.lo.dispose();

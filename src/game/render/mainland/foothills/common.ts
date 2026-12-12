@@ -2,10 +2,11 @@ import * as THREE from "three";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import { addShaderPatch, toonVertexColors } from "../../toon";
 import { ATMO_UNIFORMS } from "../../atmosphere/uniforms";
-import { prep, seeded, type Geo } from "../../props/countryside-geo";
+import { prep, rangesOf, seeded, type Geo } from "../../props/countryside-geo";
 import type { KitBuild, PathXZ } from "../types";
 import { mergeSteps } from "../castle/common";
 import type { KitSteps } from "../steps";
+import { resolveFlush } from "../flush";
 
 /**
  * Shared helpers for the foothills kits: seeded rng, polygon / path maths,
@@ -151,8 +152,10 @@ export function masonry(geo: Geo, amount = 1): Geo {
 
 /** Merge painted parts (position / normal / color, optional aMortar). */
 export function mergeVC(parts: Geo[]): Geo {
-  const merged = mergeGeometries(parts.map(cleanVC), false);
+  const clean = parts.map(cleanVC);
+  const merged = mergeGeometries(clean, false);
   if (!merged) throw new Error("mergeVC: incompatible geometries");
+  resolveFlush(merged, rangesOf(clean));
   merged.computeBoundingBox();
   merged.computeBoundingSphere();
   return merged;

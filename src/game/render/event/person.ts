@@ -94,6 +94,8 @@ export enum Hat {
   None = 0,
   Cap = 1,
   SunHat = 2,
+  /** Winter: knitted beanie with a pompom (+ a scarf round the neck). */
+  Beanie = 3,
 }
 export enum Item {
   None = 0,
@@ -264,6 +266,14 @@ function torso(b: PersonBuilder, lod: Lod) {
     b.add(new THREE.SphereGeometry(0.1, lod ? 4 : 6, lod ? 1 : 3, 0, Math.PI * 2, 0, Math.PI / 2), PART.torso, SLOT.Shirt, mat(0, Y + 0.5, -0.085, -1.25, 0, 0, 1.25, 0.65, 0.9), {
       feature: feature("top", Top.Hoodie),
     });
+  }
+  // Scarf (winter kit, worn with the beanie): a wrap round the neck and a tail down the chest.
+  {
+    const scarf = feature("hat", Hat.Beanie);
+    const g = new THREE.TorusGeometry(0.072, 0.03, lod ? 3 : 5, lod === 2 ? 6 : 10);
+    g.rotateX(Math.PI / 2);
+    b.add(g, PART.torso, SLOT.Accent, mat(0, Y + 0.56, 0.0, 0.12, 0, 0, 1.18, 1, 1.05), { feature: scarf });
+    if (lod < 2) b.add(new THREE.BoxGeometry(0.07, 0.22, 0.025), PART.torso, SLOT.Accent, mat(0.05, Y + 0.44, 0.098, -0.12, 0, 0.08), { feature: scarf });
   }
   // Skirt.
   b.add(
@@ -521,6 +531,11 @@ function head(b: PersonBuilder, lod: Lod) {
   if (!lod) disc(0.098, q.hat, 0.135, -0.004, H, SLOT.Baked, { feature: sun, color: "#ecd9a0" });
   disc(0.25, q.brim, 0.04, -0.005, H, SLOT.Baked, { feature: sun, color: "#e4cf91" }, lod ? [1] : [-1, 1]);
   if (!lod) b.add(new THREE.CylinderGeometry(0.125, 0.123, 0.026, q.hat, 1, true), H, SLOT.Accent, mat(C.x, C.y + 0.055, C.z - 0.008, -0.12, 0, 0, 1.01, 1, 1.01), { feature: sun });
+  // Beanie: knitted dome over the hair shell, a turned-up cuff, a pompom.
+  const beanie = feature("hat", Hat.Beanie);
+  b.add(new THREE.SphereGeometry(0.133, q.hat, lod ? 2 : 4, 0, Math.PI * 2, 0, Math.PI * 0.56), H, SLOT.Accent, mat(C.x, C.y + 0.012, C.z - 0.01, -0.12, 0, 0, 0.98, 1.08, 1.04), { feature: beanie });
+  b.add(new THREE.CylinderGeometry(0.137, 0.139, 0.055, q.hat, 1, true), H, SLOT.Accent, mat(C.x, C.y + 0.0, C.z - 0.01, -0.12, 0, 0, 0.99, 1, 1.05), { feature: beanie });
+  if (lod < 2) b.add(new THREE.SphereGeometry(0.036, q.round[0], q.round[1]), H, SLOT.Baked, mat(C.x, C.y + 0.155, C.z - 0.03), { feature: beanie, color: "#f4f4f2" });
 }
 
 function items(b: PersonBuilder, lod: Lod) {

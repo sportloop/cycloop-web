@@ -2,6 +2,11 @@ import * as THREE from "three";
 import { at, mergeParts, paint, type Geo } from "../../props/countryside-geo";
 import { pball, pbar, pbox, pcyl, prod, rbox, v3 } from "../../props/kit";
 import { rockGeo } from "../../props/landmarks-kit";
+import { pineGeometry } from "../../props/vegetation";
+import type { DressOptions } from "../../event/crowd";
+import { Bottom, Hat, Top } from "../../event/person";
+import { isSnowy } from "../../../world/snow";
+import type { Footprint } from "../../props/parking";
 
 /**
  * Mount Ashcrown's props as painted geometry (vertex colours, local space,
@@ -61,19 +66,14 @@ export function bentPine(rng: () => number): Geo {
   return mergeParts(parts);
 }
 
-/** A forest pine (straight, layered cone), height `h`. */
+/**
+ * A forest pine, height `h`: the flora pine (props/vegetation `pineGeometry`,
+ * tiered, short trunk) in a random variant — one pine model world-wide.
+ */
 export function forestPine(rng: () => number, h: number): Geo {
-  const parts: Geo[] = [pcyl(0.14 * h * 0.08 + 0.12, 0.22 + h * 0.012, h * 0.35, ASH.pineTrunk, 0, 0, 0, 5)];
-  const col = pickC(rng, ASH.pine);
-  const tiers = 3;
-  for (let k = 0; k < tiers; k += 1) {
-    const f = k / tiers;
-    const r = h * (0.3 - f * 0.07);
-    const ch = h * (0.42 - f * 0.06);
-    const g = new THREE.ConeGeometry(r, ch, 7);
-    parts.push(at(paint(g, col), 0, h * 0.25 + f * h * 0.24 + ch / 2, 0));
-  }
-  return mergeParts(parts);
+  const g = pineGeometry(1 + Math.floor(rng() * 997));
+  const k = h / 8.8;
+  return g.scale(k, k, k);
 }
 
 /** A low scrubby bush (juniper / broom). */
@@ -103,8 +103,12 @@ export function cairn(rng: () => number): Geo {
   return mergeParts(parts);
 }
 
-/** Armco crash barrier along a polyline of (x, y, z) points (posts every ~4 m), in world space. */
-export function armco(pts: THREE.Vector3[]): Geo {
+/**
+ * Armco crash barrier along a polyline of (x, y, z) points (y: the road edge's
+ * height; posts every ~4 m, vertical, down into the ground where it falls
+ * away when `ground` is given), in world space.
+ */
+export function armco(pts: THREE.Vector3[], ground?: (x: number, z: number) => number): Geo {
   const parts: Geo[] = [];
   let acc = 0;
   for (let i = 0; i < pts.length; i += 1) {
@@ -116,7 +120,8 @@ export function armco(pts: THREE.Vector3[]): Geo {
     }
     if (i === 0 || acc >= 3.8 || i === pts.length - 1) {
       const p = pts[i];
-      parts.push(pbox(0.12, 0.8, 0.12, ASH.post, p.x, p.y - 0.1, p.z));
+      const foot = Math.min(p.y - 0.1, (ground?.(p.x, p.z) ?? p.y) - 0.15);
+      parts.push(pbox(0.12, p.y + 0.7 - foot, 0.12, ASH.post, p.x, foot, p.z));
       acc = 0;
     }
   }
@@ -150,6 +155,21 @@ export function gantryFrame(width: number, height: number): Geo {
   parts.push(rbox(width + 0.6, 1.5, 0.4, ASH.white, 0, height, 0, 0.06));
   return mergeParts(parts);
 }
+
+/** The campervan's plan footprint (render/props/parking.ts): body 2.2 × 5.8 plus the awning and its chairs out to local +X 3.4. */
+export const CAMPERVAN_FOOTPRINT: Footprint = {
+  w: 4.55,
+  d: 5.9,
+  cx: 1.13,
+  cz: 0,
+  wheels: [
+    [-1.05, 1.9],
+    [1.05, 1.9],
+    [-1.05, -1.9],
+    [1.05, -1.9],
+  ],
+  clear: 0.3,
+};
 
 /** A campervan (front +Z). */
 export function campervan(rng: () => number): Geo {
@@ -198,3 +218,23 @@ export function puffGeo(): THREE.BufferGeometry {
 }
 
 export { pbox, pcyl, rbox, v3 };
+
+const JACKETS = ["#e63946", "#1d4ed8", "#ffbe0b", "#2b2d42", "#06d6a0", "#ff7b00", "#8338ec", "#118ab2", "#ef476f"];
+const SCARVES = ["#e63946", "#ffd60a", "#f8fafc", "#1d4ed8", "#2dc653", "#ff7bac"];
+
+/**
+ * Dress for where someone stands: above / near the snow line (world/snow.ts
+ * `isSnowy`) a padded jacket or hoodie, trousers, a beanie and scarf in
+ * bright winter colours; otherwise the usual random look (undefined).
+ */
+export function dressFor(rng: () => number, x: number, y: number, z: number): DressOptions | undefined {
+  if (!isSnowy(x, z, y)) return undefined;
+  return {
+    adult: true,
+    hat: Hat.Beanie,
+    top: rng() < 0.65 ? Top.Jacket : Top.Hoodie,
+    bottom: Bottom.Trousers,
+    shirt: JACKETS[Math.floor(rng() * JACKETS.length) % JACKETS.length],
+    accent: SCARVES[Math.floor(rng() * SCARVES.length) % SCARVES.length],
+  };
+}

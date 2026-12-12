@@ -1,6 +1,6 @@
 import { smoothstep } from "../core/math";
 import type { Route } from "../core/route";
-import type { RouteRoad, SurfaceKind } from "./routeRoads";
+import { TAPER_LENGTH, type RouteRoad, type SurfaceKind } from "./routeRoads";
 import { regionAt, type RegionId } from "./regions";
 import type { CorridorPath, TrafficNetwork } from "./traffic";
 
@@ -255,6 +255,10 @@ export type RoadEdge = {
   provisional?: boolean;
   /** A feature kit draws this edge's riding surface (no surface / markings / junction mouths here). */
   hidden?: boolean;
+  /** Spans (edge distance) inside a tunnel: the hill over them is left alone (RoadSection.tunnel). */
+  tunnels?: [number, number][];
+  /** Half width the drawn surface starts at, easing to `style.half` over `TAPER_LENGTH` m (RoadSection.taperFrom). */
+  taperFrom?: number;
   /** Cross slope per centreline sample (rise per metre to the right of the edge's direction); absent = flat. */
   bank?: Float32Array;
   /** Along-track level per centreline sample, banking taken out (NaN = use the elevation); see RouteRoad.level. */
@@ -515,6 +519,8 @@ export function buildRoadNetwork(loopRoad: Route, traffic: TrafficNetwork, pathS
         chain: r.chain,
         provisional: r.provisional,
         hidden: r.hidden,
+        tunnels: r.tunnels,
+        taperFrom: r.taperFrom,
         bank: r.bank,
         level: r.level,
         surfaceRuns: r.surfaceRuns,
@@ -1051,6 +1057,8 @@ export function buildRoadGeometry(full: RoadNetwork, lanes: LaneMouth[], ground:
       };
     };
     const darkAt = (s: number) => (e.kind === "ramp" ? smoothstep(L.length * 0.25, L.length * 0.75, s) : 0);
+    /** Width scale along the edge: 1, or easing from `taperFrom` (a narrower section running on from a wider one). */
+    const widthK = (s: number) => (e.taperFrom ? (e.taperFrom + (st.half - e.taperFrom) * smoothstep(0, TAPER_LENGTH, s)) / st.half : 1);
     const rows: SurfaceRow[] = [];
     const innerOpen = (s: number) =>
       (startNode && s <= startNode.sIslandEnd + 0.01) || (endNode && s >= endNode.sIslandEnd - 0.01) ? true : false;
@@ -1084,7 +1092,7 @@ export function buildRoadGeometry(full: RoadNetwork, lanes: LaneMouth[], ground:
     for (let i = 0; i < L.count; i += 1) {
       const f = frameAt(L, i);
       if (f.s < sFrom || f.s > sTo) continue;
-      let pts = lats.map((l) => lateral(f, l));
+      let pts = lats.map((l) => lateral(f, l * widthK(f.s)));
       let rt = tints.slice();
       const sh: [boolean, boolean] = [true, true];
       const join: [boolean, boolean] = [true, true];
@@ -1141,7 +1149,7 @@ export function buildRoadGeometry(full: RoadNetwork, lanes: LaneMouth[], ground:
       if (e.kind === "ramp") continue; // slip-road edge lines run on through the nodes (chains below)
       if (st.edgeLine.width <= 0) continue; // unpainted (gravel)
       const m = maskOf(e.id, sgn).map((r) => ({ ...r, dash: [1.5, 1.5] as [number, number] }));
-      addStrokes(strokes, L, sLo, sHi, (f) => lateral(f, sgn * (st.half - st.edgeLine.inset)), st.edgeLine.width, "white", m);
+      addStrokes(strokes, L, sLo, sHi, (f) => lateral(f, sgn * (st.half * widthK(f.s) - st.edgeLine.inset)), st.edgeLine.width, "white", m);
     }
   }
 

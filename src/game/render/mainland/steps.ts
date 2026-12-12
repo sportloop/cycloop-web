@@ -20,3 +20,14 @@ export function runSteps<T>(steps: KitSteps<T>): T {
 export function isSteps<T>(x: T | KitSteps<T>): x is KitSteps<T> {
   return !!x && typeof (x as KitSteps<T>).next === "function" && typeof (x as KitSteps<T>)[Symbol.iterator] === "function";
 }
+
+/** Yields from a sliced build once `ms` of work has passed since the last yield. */
+export class Pacer {
+  private t = performance.now();
+  constructor(private ms = 1) {}
+  *tick(): KitSteps<void> {
+    if (performance.now() - this.t < this.ms) return;
+    yield;
+    this.t = performance.now();
+  }
+}

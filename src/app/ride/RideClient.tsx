@@ -146,6 +146,16 @@ export default function RideClient({ workouts }: { workouts: WorkoutOption[] }) 
       if (process.env.NODE_ENV !== "production") {
         (window as unknown as { __cycloop: GameEngine }).__cycloop = instance;
         (window as unknown as { __cycloopAudit: unknown }).__cycloopAudit = (filter?: string) => import("../../game/dev/worldAudit").then((m) => m.auditWorld(filter));
+        (window as unknown as { __cycloopPropAudit: unknown }).__cycloopPropAudit = (filter?: string) => import("../../game/dev/propAudit").then((m) => m.auditProps(filter));
+        (window as unknown as { __cycloopMark: unknown }).__cycloopMark = (boxes: [number, number, number, number, number, number][]) =>
+          import("../../game/dev/propAudit").then((m) => m.markBoxes(instance!.renderer.scene, boxes));
+        (window as unknown as { __cycloopBuildingAudit: unknown }).__cycloopBuildingAudit = (filter?: string) => import("../../game/dev/buildingAudit").then((m) => m.auditBuildings(filter));
+        (window as unknown as { __cycloopCoplanarAudit: unknown }).__cycloopCoplanarAudit = (filter?: string, opts?: object) => import("../../game/dev/coplanarAudit").then((m) => m.auditCoplanar(filter, opts));
+        (window as unknown as { __cycloopHardscape: unknown }).__cycloopHardscape = (cadence?: boolean) =>
+          import("../../game/dev/hardscapeAudit").then((m) => m.auditHardscapes(undefined, { cadence }));
+        (window as unknown as { __cycloopFeet: unknown }).__cycloopFeet = (radius?: number) =>
+          import("../../game/dev/feetAudit").then((m) => m.auditFeet(instance!.renderer.scene, instance!.renderer.camera.position, radius));
+        (window as unknown as { __cycloopCarAudit: unknown }).__cycloopCarAudit = (filter?: string) => import("../../game/dev/carAudit").then((m) => m.auditCars(filter));
       }
       setEngine(instance);
     });

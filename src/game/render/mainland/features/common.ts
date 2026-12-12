@@ -3,8 +3,10 @@ import type { World } from "../../../world/island";
 import type { RoadEdge } from "../../../world/roadNetwork";
 import type { Geo } from "../../props/countryside-geo";
 import { houseGeometry, type HouseSpec } from "../../structures";
+import { registerBuilding } from "../standalone";
 import { masonry, masonryMaterial, measure, mergeVCSteps } from "../foothills/common";
 import { runSteps, type KitSteps } from "../steps";
+import { resolveFlush, resolveFlushSteps } from "../flush";
 import { Pacer, Sink } from "../plateau/common";
 
 export { Pacer };
@@ -189,6 +191,22 @@ export class Facets {
   pos: number[] = [];
   col: number[] = [];
   private c = new THREE.Color();
+  /** First vertex of each part (a solid: `closedStrip` marks its own): flush faces between parts are resolved (mainland/flush.ts). */
+  starts: number[] = [];
+  /** Start a new part here. */
+  part() {
+    const v = this.pos.length / 3;
+    if (this.starts[this.starts.length - 1] !== v) this.starts.push(v);
+    return this;
+  }
+  /** Each part's first vertex and vertex count (everything before the first mark is one part). */
+  ranges() {
+    const n = this.pos.length / 3;
+    const s = [0, ...this.starts.filter((v) => v > 0 && v < n), n];
+    const r: number[] = [];
+    for (let i = 0; i + 1 < s.length; i += 1) if (s[i + 1] > s[i]) r.push(s[i], s[i + 1] - s[i]);
+    return r;
+  }
   tri(a: P3, b: P3, c: P3, ca: string | THREE.Color, cb?: string | THREE.Color, cc?: string | THREE.Color) {
     this.pos.push(a.x, a.y, a.z, b.x, b.y, b.z, c.x, c.y, c.z);
     for (const k of [ca, cb ?? ca, cc ?? ca]) {
@@ -221,6 +239,11 @@ export class Facets {
       }
       yield;
     }
+    // Flush faces between parts (positions only: normals follow).
+    const tmp = new THREE.BufferGeometry();
+    tmp.setAttribute("position", new THREE.BufferAttribute(pos, 3));
+    tmp.setAttribute("color", new THREE.BufferAttribute(col, 3));
+    yield* resolveFlushSteps(tmp, this.ranges());
     const nrm = new Float32Array(n);
     yield* flatNormalsSteps(pos, nrm);
     const g = new THREE.BufferGeometry();
@@ -234,6 +257,7 @@ export class Facets {
     const g = new THREE.BufferGeometry();
     g.setAttribute("position", new THREE.Float32BufferAttribute(this.pos, 3));
     g.setAttribute("color", new THREE.Float32BufferAttribute(this.col, 3));
+    resolveFlush(g, this.ranges());
     g.computeVertexNormals();
     g.computeBoundingSphere();
     return g;
@@ -271,7 +295,7 @@ export function cottage(
   x: number,
   z: number,
   yaw: number,
-  opts: Partial<HouseSpec> & { w: number; d: number; seed: number },
+  opts: Partial<HouseSpec> & { w: number; d: number; seed: number; name?: string },
 ) {
   const spec: HouseSpec = {
     floors: 2,
@@ -308,5 +332,6 @@ export function cottage(
   const y = hi + 0.25;
   const { geo } = houseGeometry(spec, y - lo + 0.4);
   b.vc(placed(geo, x, y, z, yaw));
+  registerBuilding({ name: opts.name ?? "cottage", x, z, w: spec.w, d: spec.d, yaw, floor: y });
   return y;
 }

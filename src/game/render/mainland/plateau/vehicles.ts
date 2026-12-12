@@ -1,10 +1,11 @@
 import * as THREE from "three";
 import { at, mergeParts, paint, type Geo } from "../../props/countryside-geo";
 import { pbox, pcyl, rbox } from "../../props/kit";
+import { buildCarGeometry, type CarKind } from "../../props/cars";
 
 /**
  * Vertex-coloured vehicle models for the plateau kit (local space: +Z =
- * forward, ground at y = 0): parked cars and scooters, light aircraft,
+ * forward, ground at y = 0): parked cars (render/props/cars.ts) and scooters, light aircraft,
  * gliders and a two-car regional train. Cached per colour.
  */
 
@@ -40,43 +41,16 @@ function wheel(r: number, w: number, x: number, z: number, hub = "#c9cfd8"): Geo
   return [paint(at(t, x, r, z), TYRE), paint(at(h, x, r, z), hub)];
 }
 
-export type CarKind = "car" | "hatch" | "van" | "cinquecento";
+export type { CarKind } from "../../props/cars";
+export { CAR_KINDS, carRoofHeight } from "../../props/cars";
 
-/** Parked car (~4 m). */
+/**
+ * Parked car / van / pickup (shared models, render/props/cars.ts): saloon
+ * ("car"), hatch, estate, SUV, retro city car ("cinquecento"), pickup, van,
+ * campervan. Painted, wheels included; cached per kind + colour.
+ */
 export function carGeometry(kind: CarKind, colour: string): Geo {
-  return cached(`car|${kind}|${colour}`, () => {
-    const p: Geo[] = [];
-    if (kind === "cinquecento") {
-      p.push(rbox(1.5, 0.7, 3.0, colour, 0, 0.3, 0, 0.18));
-      p.push(rbox(1.3, 0.55, 1.7, colour, 0, 0.95, -0.2, 0.2));
-      p.push(taper(1.36, 1.76, 1.2, 1.4, 0.48, GLASS, 0, 0.98, -0.2));
-      p.push(rbox(1.22, 0.06, 1.3, "#f6f4ee", 0, 1.5, -0.25, 0.03));
-      p.push(...wheel(0.3, 0.2, 0.68, 0.95), ...wheel(0.3, 0.2, -0.68, 0.95), ...wheel(0.3, 0.2, 0.68, -0.95), ...wheel(0.3, 0.2, -0.68, -0.95));
-      for (const s of [-1, 1]) p.push(pcyl(0.11, 0.11, 0.05, "#fff6d6", s * 0.5, 0.72, 1.5, 8).rotateX(0));
-    } else if (kind === "van") {
-      p.push(pbox(1.98, 1.75, 3.9, colour, 0, 0.45, -0.55));
-      p.push(taper(1.98, 1.25, 1.9, 0.7, 1.0, colour, 0, 0.45, 1.97, -0.2));
-      p.push(taper(1.9, 0.1, 1.86, 0.1, 0.72, GLASS, 0, 1.45, 2.1, -0.32));
-      p.push(pbox(2.0, 0.52, 1.0, GLASS, 0, 1.52, 1.5));
-      p.push(pbox(2.02, 0.26, 5.1, TRIM, 0, 0.3, -0.05));
-      p.push(...wheel(0.4, 0.26, 0.88, 1.75), ...wheel(0.4, 0.26, -0.88, 1.75), ...wheel(0.4, 0.26, 0.88, -1.75), ...wheel(0.4, 0.26, -0.88, -1.75));
-    } else {
-      const hatch = kind === "hatch";
-      const L = hatch ? 3.6 : 4.3;
-      const W = hatch ? 1.68 : 1.8;
-      p.push(pbox(W, 0.62, L, colour, 0, 0.33, 0));
-      p.push(taper(W - 0.08, hatch ? 2.5 : 2.5, W - 0.38, hatch ? 1.9 : 1.6, 0.6, GLASS, 0, 0.95, hatch ? -0.3 : -0.25, hatch ? -0.18 : -0.1));
-      p.push(pbox(W - 0.34, 0.1, hatch ? 1.95 : 1.66, colour, 0, 1.53, hatch ? -0.48 : -0.35));
-      for (const s of [-1, 1]) p.push(pbox(W + 0.04, 0.24, 0.22, TRIM, 0, 0.32, (s * L) / 2));
-      const wz = hatch ? 1.15 : 1.38;
-      p.push(...wheel(0.35, 0.22, W / 2 - 0.08, wz), ...wheel(0.35, 0.22, -(W / 2 - 0.08), wz), ...wheel(0.35, 0.22, W / 2 - 0.08, -wz), ...wheel(0.35, 0.22, -(W / 2 - 0.08), -wz));
-      for (const s of [-1, 1]) {
-        p.push(pbox(0.3, 0.14, 0.05, "#fff6d6", s * (W / 2 - 0.3), 0.7, L / 2 + 0.01));
-        p.push(pbox(0.3, 0.12, 0.05, "#e2483d", s * (W / 2 - 0.3), 0.72, -L / 2 - 0.01));
-      }
-    }
-    return mergeParts(p);
-  });
+  return cached(`car|${kind}|${colour}`, () => buildCarGeometry(kind, colour));
 }
 
 /** Parked scooter / Vespa on its stand (~1.7 m). */

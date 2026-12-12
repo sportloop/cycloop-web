@@ -5,6 +5,8 @@ import { bakedMaterial, withSway } from "../../props/kit";
 import { cypressGeometry } from "../../props/vegetation";
 import { addShaderPatch, setOutline, toonGradient, toonMaterial } from "../../toon";
 import type { KitBuild, PathXZ, SiteContext } from "../types";
+import { addKitTrees } from "../../flora";
+import { postBehind } from "../signage/post";
 import { PathSampler, Sink, canvasTexture, finishBuild, fitFont, rightOf, tickPlateau, trs, type Vec2 } from "./common";
 
 /**
@@ -373,7 +375,7 @@ function dryStoneWall(pts: { x: number; y: number; z: number }[], rng: () => num
 /** Sector board: two posts, a panel facing −tangent (towards oncoming riders). */
 function boardParts(sink: Sink, m: THREE.Matrix4, w: number, h: number) {
   const parts: THREE.BufferGeometry[] = [];
-  for (const s of [-1, 1]) parts.push(paint(at(new THREE.BoxGeometry(0.14, 2.4 + h, 0.14), s * (w / 2 - 0.25), (2.4 + h) / 2 - 0.2, -0.08), "#5c3b22"));
+  for (const s of [-1, 1]) parts.push(paint(at(new THREE.BoxGeometry(0.14, 2.4 + h, 0.14), s * (w / 2 - 0.25), (2.4 + h) / 2 - 0.2, postBehind(-0.09, 0.07)), "#5c3b22"));
   parts.push(paint(at(new THREE.BoxGeometry(w + 0.2, h + 0.2, 0.08), 0, 1.6 + h / 2, -0.05), "#26232a"));
   for (const p of parts) sink.vc(p, m);
 }
@@ -461,6 +463,7 @@ export function buildStradeDressing(ctx: SiteContext, spec: StradeDressingSpec):
     }
   }
   if (trees.length) {
+    addKitTrees("strade", trees.map((t) => ({ x: t.x, z: t.z, r: 1.25 * t.s })));
     const geo = cypressGeometry();
     const inst = new THREE.InstancedMesh(geo, bakedMaterial(), trees.length);
     const m = new THREE.Matrix4();

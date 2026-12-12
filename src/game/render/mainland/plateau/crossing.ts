@@ -4,6 +4,7 @@ import { at, mergeParts, paint, paintBy, type Geo } from "../../props/countrysid
 import { bakedMaterial, pbox, pcyl, rbox } from "../../props/kit";
 import { additiveMaterial } from "../../night/glow";
 import type { KitBuild, SiteContext } from "../types";
+import { footprintGround, registerBuilding } from "../standalone";
 import { PLATEAU_UNIFORMS, Sink, finishBuild, nightGlowMaterial, nightPool, nightQuad, tickPlateau, trs, withNight, type Vec2 } from "./common";
 import { regionalTrainGeometry } from "./vehicles";
 
@@ -303,10 +304,13 @@ export function buildLevelCrossing(ctx: SiteContext, spec: LevelCrossingSpec): L
   {
     const hx = P.x + rx * 9 + qx * 8 + -qz * (roadW / 2 + 4);
     const hz = P.z + rz * 9 + qz * 8 + qx * (roadW / 2 + 4);
-    const hy = heightAt(hx, hz);
+    // Floor at the footprint's highest ground (not dug in); the plinth reaches down.
+    const fg = footprintGround(heightAt, hx, hz, 3.2, 2.6, spec.railHeading + Math.PI / 2);
+    const hy = fg.hi;
     const m = trs(hx, hy, hz, spec.railHeading + Math.PI / 2);
+    registerBuilding({ name: "crossing keeper's hut", x: hx, z: hz, w: 3.2, d: 2.6, yaw: spec.railHeading + Math.PI / 2, floor: hy });
     const hut = mergeParts([
-      pbox(3.2, 0.4, 2.6, "#7d7a74", 0, -0.35, 0),
+      pbox(3.2, hy - fg.lo + 0.4, 2.6, "#7d7a74", 0, fg.lo - hy - 0.35, 0),
       pbox(3.0, 2.5, 2.4, "#c07152", 0, 0, 0),
       pbox(3.6, 0.2, 3.0, "#f6f2ea", 0, 2.5, 0),
       pbox(0.9, 2.0, 0.08, "#2f5a4f", -0.7, 0, 1.22),

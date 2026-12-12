@@ -142,6 +142,7 @@ const COMPOSITE_FRAG = /* glsl */ `
   uniform float cameraNear;
   uniform float cameraFar;
   uniform float isPerspective;
+  uniform float reversedDepth;
   uniform mat4 projInv;
   uniform mat4 camWorld;
   uniform float outlineOn;
@@ -166,11 +167,14 @@ const COMPOSITE_FRAG = /* glsl */ `
   uniform int debugMode;
   varying vec2 vUv;
 
-  float rawDepth(vec2 uv) { return texture2D(tDepth, uv).x; }
+  // Depth in the standard convention (0 near .. 1 far / background) whether or not the
+  // scene was drawn with a reversed (1 near .. 0 far) depth buffer.
+  float rawDepth(vec2 uv) { float d = texture2D(tDepth, uv).x; return reversedDepth > 0.5 ? 1.0 - d : d; }
 
   // View-space position from screen uv + raw depth (works for ortho and perspective).
   vec3 viewPos(vec2 uv, float d) {
-    vec4 p = projInv * vec4(uv * 2.0 - 1.0, d * 2.0 - 1.0, 1.0);
+    // Reversed depth: projInv is the reversed ([0, 1] clip-control) projection's inverse.
+    vec4 p = projInv * vec4(uv * 2.0 - 1.0, reversedDepth > 0.5 ? 1.0 - d : d * 2.0 - 1.0, 1.0);
     return p.xyz / p.w;
   }
 
@@ -407,8 +411,11 @@ export class ToonPostPipeline {
     const type = hdr ? THREE.HalfFloatType : THREE.UnsignedByteType;
     if (!hdr) this.settings.bloomThreshold = 0.92;
 
+    // 32-bit float depth: with the renderer's reversed depth buffer (GameRenderer) it holds
+    // precision out to the far plane — a 24-bit buffer z-fought the sea against the sand
+    // on distant beaches (shore flicker as the camera moved).
     const depthTexture = new THREE.DepthTexture(1, 1);
-    depthTexture.type = THREE.UnsignedIntType;
+    depthTexture.type = THREE.FloatType;
     depthTexture.minFilter = THREE.NearestFilter;
     depthTexture.magFilter = THREE.NearestFilter;
     this.sceneRT = target(1, 1, type, { depthBuffer: true, depthTexture, samples });
@@ -440,6 +447,7 @@ export class ToonPostPipeline {
       cameraNear: { value: 0.1 },
       cameraFar: { value: 1000 },
       isPerspective: { value: 1 },
+      reversedDepth: { value: 0 },
       projInv: { value: new THREE.Matrix4() },
       camWorld: { value: new THREE.Matrix4() },
       outlineOn: { value: 1 },
@@ -573,6 +581,7 @@ export class ToonPostPipeline {
     u.cameraNear.value = cam.near ?? 0.1;
     u.cameraFar.value = cam.far ?? 1000;
     u.isPerspective.value = cam.isPerspectiveCamera ? 1 : 0;
+    u.reversedDepth.value = renderer.state.buffers.depth.getReversed() ? 1 : 0;
     u.projInv.value.copy(camera.projectionMatrixInverse);
     u.camWorld.value.copy(camera.matrixWorld);
     u.outlineOn.value = s.outline ? 1 : 0;

@@ -1,6 +1,7 @@
 import * as THREE from "three";
 import { mergeGeometries, mergeVertices } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import { toonColor, toonVertexColors } from "../toon";
+import { resolveFlush } from "../mainland/flush";
 
 /**
  * Shared geometry helpers for vegetation + countryside props.
@@ -164,6 +165,19 @@ export function at(geo: Geo, x: number, y: number, z: number): Geo {
   return geo;
 }
 
+/** First vertex and vertex count of each (non-indexed) part of a merge, in order. */
+export function rangesOf(parts: Geo[]) {
+  const r = new Int32Array(parts.length * 2);
+  let v = 0;
+  parts.forEach((g, i) => {
+    const n = g.index ? g.index.count : g.attributes.position.count;
+    r[i * 2] = v;
+    r[i * 2 + 1] = n;
+    v += n;
+  });
+  return r;
+}
+
 /** Merge painted parts; keeps the parts' own normals (smooth blobs stay smooth). */
 export function mergeParts(parts: Geo[]): Geo {
   const clean = parts.map((p) => {
@@ -176,6 +190,8 @@ export function mergeParts(parts: Geo[]): Geo {
   });
   const merged = mergeGeometries(clean, false);
   if (!merged) throw new Error("mergeParts: incompatible geometries");
+  // Parts flush with each other in different colours: the smaller one stands proud (no z-fighting; mainland/flush).
+  resolveFlush(merged, rangesOf(clean));
   merged.computeBoundingBox();
   merged.computeBoundingSphere();
   return merged;

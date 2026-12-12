@@ -46,6 +46,13 @@ export type BridgeSpec = {
   rise?: number;
   /** Draw the road surface on the deck (default true). With false the structure top sits 6 cm below the profile so your own road ribbon lies on it. */
   surface?: boolean;
+  /**
+   * The road's own centreline over the span. A road that curves while the
+   * bridge is straight runs onto one footway, and the road-clearance trim
+   * (render/roadClearance.ts) cuts the footway and parapet open there; with
+   * this, the whole structure bends sideways to follow it.
+   */
+  centreline?: { x: number; z: number }[];
 };
 
 export type BridgeDeck = {
@@ -74,6 +81,8 @@ type Ctx = {
   y: (t: number) => number;
   /** Ground at a local point. */
   g: (x: number, z: number) => number;
+  /** Distance (m) from a local point to the nearest road's paved edge (Infinity without `ctx.roadDistance`). */
+  rd: (x: number, z: number) => number;
   water: number;
   riverW: number;
   surface: boolean;
@@ -391,10 +400,12 @@ function stoneArch(k: Ctx) {
   ] as const) {
     for (const s of [-1, 1]) {
       const x0 = s * (hw - parW / 2);
-      const len = 5.5;
       const ang = 0.5;
-      const x1 = x0 + s * Math.sin(ang) * len;
-      const z1 = z + dir * Math.cos(ang) * len;
+      // Shortened where it would reach into a road meeting the bridge end (a towpath, a junction).
+      let len = 5.5;
+      const end = (l: number): [number, number] => [x0 + s * Math.sin(ang) * l, z + dir * Math.cos(ang) * l];
+      while (len > 1.5 && [len, len / 2].some((l) => k.rd(...end(l)) < 0.7)) len -= 0.5;
+      const [x1, z1] = end(len);
       const yTop0 = k.y(z) + 0.9;
       const yTop1 = Math.max(k.g(x1, z1) + 0.3, yTop0 - 1.8);
       const bot0 = k.g(x0, z) - 0.8;
@@ -440,7 +451,8 @@ function coveredWood(k: Ctx) {
     for (let i = 0; i <= 18; i += 1) {
       const t = i / 18;
       const z = 0.6 + (k.L - 1.2) * t;
-      pts.push(v3(s * (wallX - 0.42), deckBase(z) - 0.6 + Math.sin(Math.PI * t) * (H - 0.4), z));
+      // Just inside the wall, clear of the carriageway (a rib over the road edge is trimmed open by roadClearance).
+      pts.push(v3(s * (wallX - 0.2), deckBase(z) - 0.6 + Math.sin(Math.PI * t) * (H - 0.4), z));
     }
     for (let i = 0; i < pts.length - 1; i += 1) k.c.add(bar(pts[i], pts[i + 1], 0.24, "#7a4b2a", 0.5));
   }
@@ -692,6 +704,40 @@ function ironTruss(k: Ctx) {
 
 // ---------------------------------------------------------------------------
 
+/** Local lateral offset (x) of a centreline at distance t along the chord (0 at both ends' nearest samples, linear between samples). */
+function lateralOffset(line: { x: number; z: number }[], o: { x: number; z: number }, heading: number, L: number) {
+  const c = Math.cos(heading);
+  const s = Math.sin(heading);
+  const pts = line
+    .map((p) => {
+      const dx = p.x - o.x;
+      const dz = p.z - o.z;
+      return { t: dx * s + dz * c, x: dx * c - dz * s };
+    })
+    // Only the stretch over the span (a loop road can come back past the chord further out).
+    .filter((p) => p.t > -2 && p.t < L + 2 && Math.abs(p.x) < 6)
+    .sort((a, b) => a.t - b.t);
+  if (pts.length < 2) return null;
+  return (t: number) => {
+    if (t <= pts[0].t) return pts[0].x;
+    for (let i = 1; i < pts.length; i += 1)
+      if (t <= pts[i].t) {
+        const a = pts[i - 1];
+        const b = pts[i];
+        return lerp(a.x, b.x, (t - a.t) / Math.max(1e-6, b.t - a.t));
+      }
+    return pts[pts.length - 1].x;
+  };
+}
+
+/** Shear a local-frame part sideways by `off(z)` (a gentle bend: the road's own curve over the span). */
+function bend(g: Geo, off: (t: number) => number) {
+  const p = g.attributes.position as THREE.BufferAttribute;
+  for (let i = 0; i < p.count; i += 1) p.setX(i, p.getX(i) + off(p.getZ(i)));
+  p.needsUpdate = true;
+  g.computeBoundingSphere();
+}
+
 export function buildBridge(ctx: SiteContext, spec: BridgeSpec): BridgeBuild {
   const dx = spec.end.x - spec.start.x;
   const dz = spec.end.z - spec.start.z;
@@ -721,6 +767,11 @@ export function buildBridge(ctx: SiteContext, spec: BridgeSpec): BridgeBuild {
     rw: spec.roadWidth,
     y: profile,
     g,
+    rd: (x, z) => {
+      if (!ctx.roadDistance) return Infinity;
+      const [wx, wz] = f.toWorld(x, z);
+      return ctx.roadDistance(wx, wz);
+    },
     water,
     riverW: spec.riverWidth ?? Math.max(4, L - 8),
     surface: spec.surface !== false,
@@ -730,6 +781,8 @@ export function buildBridge(ctx: SiteContext, spec: BridgeSpec): BridgeBuild {
   if (spec.kind === "stone-arch") stoneArch(k);
   else if (spec.kind === "covered-wood") coveredWood(k);
   else ironTruss(k);
+  const off = spec.centreline ? lateralOffset(spec.centreline, spec.start, heading, L) : null;
+  if (off) for (const p of [...c.solid, ...c.glow]) bend(p.g, off);
 
   const built = c.build(`bridge:${spec.kind}`);
   built.group.applyMatrix4(f.matrix());
@@ -739,7 +792,7 @@ export function buildBridge(ctx: SiteContext, spec: BridgeSpec): BridgeBuild {
   const n = Math.max(2, Math.ceil(L));
   for (let i = 0; i <= n; i += 1) {
     const t = (L * i) / n;
-    const [x, z] = f.toWorld(0, t);
+    const [x, z] = f.toWorld(off ? off(t) : 0, t);
     path.push({ x, z, y: profile(t) });
   }
   const cosH = Math.cos(heading);
@@ -756,7 +809,7 @@ export function buildBridge(ctx: SiteContext, spec: BridgeSpec): BridgeBuild {
       const rz = z - spec.start.z;
       const t = rx * sinH + rz * cosH;
       const lat = rx * cosH - rz * sinH;
-      if (t < 0 || t > L || Math.abs(lat) > spec.roadWidth / 2 + 0.5) return null;
+      if (t < 0 || t > L || Math.abs(lat - (off ? off(t) : 0)) > spec.roadWidth / 2 + 0.5) return null;
       return profile(t);
     },
     path,

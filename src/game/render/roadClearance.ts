@@ -22,6 +22,21 @@ export function roadDistanceOf(world: World, max = 40) {
   };
 }
 
+/** Level of the road surface at (x, z) (the highest road whose paved width covers it), else null — zebras, kerbs. */
+export function roadSurfaceOf(world: World) {
+  return (x: number, z: number): number | null => {
+    let y: number | null = null;
+    for (const r of world.traffic.roadsNear(x, z, 0.5)) {
+      if (r.edge > 0.5) continue;
+      const L = world.roads.edge(r.id)?.line;
+      if (!L) continue;
+      const i = Math.min(L.count - 1, Math.max(0, Math.round(r.s / L.step)));
+      if (y === null || L.ys[i] > y) y = L.ys[i];
+    }
+    return y;
+  };
+}
+
 /** Space over the tarmac that must stay clear (m above the surface), and how far inside the paved edge it starts. */
 const LOW = 0.1;
 const HIGH = 3;
@@ -85,6 +100,79 @@ export function* trimToRoads(world: World, root: THREE.Object3D): KitSteps<void>
     }
     if (cut) g.setIndex(keep);
   }
+}
+
+/** Instanced things that may stand on a carriageway (vehicles, by name; or flagged `userData.onRoad`). */
+const ROAD_USERS = /car|bus|tram|train|van|truck|bike|rider|traffic|marking|zebra|stud/i;
+
+/**
+ * The last guard: hide any instance (a tree, prop, person, piece of
+ * furniture) whose foot stands on a ridden or driven carriageway — on the
+ * paved width (0.3 m inside its edge) at the road's level. Placers keep off
+ * roads by their own rules; this catches what they missed, and
+ * `game/dev/worldAudit.ts` / `feetAudit.ts` report what is left (sliced).
+ */
+export function* offRoadInstances(world: World, root: THREE.Object3D): KitSteps<number> {
+  root.updateMatrixWorld(true);
+  const list: THREE.InstancedMesh[] = [];
+  root.traverse((o) => {
+    const m = o as THREE.InstancedMesh;
+    if (m.isInstancedMesh && !m.userData.onRoad && !ROAD_USERS.test(m.name || m.parent?.name || "")) list.push(m);
+  });
+  const m4 = new THREE.Matrix4();
+  const foot = new THREE.Vector3();
+  const head = new THREE.Vector3();
+  const zero = new THREE.Matrix4().makeScale(0, 0, 0);
+  let hidden = 0;
+  let t0 = performance.now();
+  for (const inst of list) {
+    const g = inst.geometry;
+    if (!g.boundingBox) g.computeBoundingBox();
+    const bb = g.boundingBox!;
+    if (!Number.isFinite(bb.min.y)) continue;
+    const person = !!g.attributes.aAnim;
+    const cx = person ? 0 : (bb.min.x + bb.max.x) / 2;
+    const cz = person ? 0 : (bb.min.z + bb.max.z) / 2;
+    const fy = person ? 0 : bb.min.y;
+    let cut = false;
+    for (let i = 0; i < inst.count; i++) {
+      inst.getMatrixAt(i, m4);
+      m4.premultiply(inst.matrixWorld);
+      foot.set(cx, fy, cz).applyMatrix4(m4);
+      if (world.traffic.edgeDistance(foot.x, foot.z, 2) > -0.3) continue;
+      head.set(cx, bb.max.y, cz).applyMatrix4(m4);
+      if (head.y - foot.y < 0.25) continue;
+      for (const r of world.traffic.roadsNear(foot.x, foot.z, 0)) {
+        if (r.edge > -0.3) continue;
+        const L = world.roads.edge(r.id)?.line;
+        if (!L) continue;
+        const y = L.ys[Math.min(L.count - 1, Math.max(0, Math.round(r.s / L.step)))];
+        if (Math.abs(foot.y - y) < 0.4) {
+          // (Instance matrices are local to the mesh: hide it in place.)
+          inst.setMatrixAt(i, zero);
+          cut = true;
+          hidden += 1;
+          break;
+        }
+      }
+      if (performance.now() - t0 > 2) {
+        yield;
+        t0 = performance.now();
+      }
+    }
+    if (cut) {
+      inst.instanceMatrix.needsUpdate = true;
+      if (process.env.NODE_ENV !== "production") console.warn(`[roadClearance] hid instances of "${inst.name || inst.parent?.name}" standing on a road`);
+    }
+  }
+  return hidden;
+}
+
+/** A kit build with every instance that stands on a carriageway hidden (see `offRoadInstances`). */
+export function* guarded(world: World, built: KitBuild | KitSteps<KitBuild>): KitSteps<KitBuild> {
+  const kit = isSteps(built) ? yield* built : built;
+  yield* offRoadInstances(world, kit.object);
+  return kit;
 }
 
 /** A kit build with its strips cut where roads pass through (see `trimToRoads`). */

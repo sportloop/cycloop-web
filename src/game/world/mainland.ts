@@ -445,6 +445,8 @@ let railway: RailwayProfile | null = null;
 const RAIL_HALF = 5;
 const RAIL_FILL_MAX = 10;
 const RAIL_CUT_MAX = 18;
+/** The embankment runs this far (m of rail) under each end of a viaduct at full height (its abutment is buried in it). */
+export const VIADUCT_BANK_IN = 6;
 /** Tunnel portal faces stand this far inside each tunnel span (m of rail). */
 export const TUNNEL_PORTAL_IN = 6;
 /** Mouth cutting: floor half width, how far behind the face the ground is cut / held at the facade top. */
@@ -550,6 +552,9 @@ export function getRailway(): RailwayProfile {
   return railway;
 }
 
+/** Mainland height before the Ashcrown road bench (the hillside world/roads/ashcrownPlan.ts pegs its grade lines on). */
+export const mainlandPadded = (x: number, z: number) => padded(x, z);
+
 function padded(x: number, z: number) {
   let h = baseHeight(x, z);
   for (const p of getPads()) {
@@ -615,12 +620,20 @@ export function mainlandHeight(x: number, z: number): number {
         const w = 1 - smoothstep(MOUTH_FLOOR, MOUTH_FLOOR + 8, rh.d);
         h = Math.min(h, lerp(h, bed + PORTAL_TOP, w));
       }
-    } else if (mouth >= 0 && diff < RAIL_CUT_MAX && -diff < RAIL_FILL_MAX) {
-      const slopeW = Math.abs(diff) * 1.6 + 5;
-      const w = 1 - smoothstep(RAIL_HALF, RAIL_HALF + slopeW, rh.d);
-      // Fade out where a viaduct / tunnel takes over.
-      const edge = Math.min(RAIL_CUT_MAX - diff, RAIL_FILL_MAX + diff);
-      h = lerp(h, bed - 0.25, w * smoothstep(0, 3, edge));
+    } else if (mouth >= 0 && diff < RAIL_CUT_MAX) {
+      // Cuttings fade out where a tunnel takes over. Embankments run at full
+      // height right up to a viaduct and bury its abutment, then die away
+      // under its first arches (never a track floating off the end of a viaduct).
+      let k = smoothstep(0, 3, RAIL_CUT_MAX - diff);
+      if (diff < 0) {
+        k = -diff < RAIL_FILL_MAX + 8 ? 1 : 0;
+        for (const [a, b] of R.viaducts) if (rh.t > a && rh.t < b) k = 1 - smoothstep(VIADUCT_BANK_IN, VIADUCT_BANK_IN + 12, Math.min(rh.t - a, b - rh.t));
+      }
+      if (k > 0) {
+        const slopeW = Math.abs(diff) * 1.6 + 5;
+        const w = 1 - smoothstep(RAIL_HALF, RAIL_HALF + slopeW, rh.d);
+        h = lerp(h, bed - 0.25, w * k);
+      }
     }
   }
   // Shallow banks under the causeway and the lagoon bridge.

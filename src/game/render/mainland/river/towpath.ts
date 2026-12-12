@@ -8,6 +8,7 @@ import { dressingMaterial, riverWaterMaterial, tickRiverTime, towpathMaterial } 
 import { Collector, chimney, gableRoof, gableWall, trs, wallLantern, windowParts } from "./parts";
 import { fixWinding } from "./river";
 import { runSteps, type KitSteps } from "../steps";
+import { registerBuilding } from "../standalone";
 import { PathWindow, clamp, createRng, lowerBound, nearestOnStations, resample, sampleAt, type Stations } from "./util";
 
 /**
@@ -603,6 +604,7 @@ export function* towpathSteps(ctx: SiteContext, spec: TowpathSpec, plan: Towpath
         }
         const cot = lockCottage(createRng(ctx.seed + i * 31), i + 1);
         const m = trs(x, y + 0.05, z, heading);
+        registerBuilding({ name: `lock cottage ${i + 1}`, x, z, w: 7.2, d: 5.2, yaw: heading, floor: y + 0.05 });
         collector.addAll(cot.solid, m, l.s);
         collector.addGlowAll(cot.glow, m, l.s);
         reserved.push({ s0: l.s - 9, s1: l.s + 9 });

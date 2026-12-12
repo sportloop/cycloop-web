@@ -6,6 +6,7 @@ import { SEA_LEVEL, WORLD_SEED } from "../../world/island";
 import { createZones, mainlandZones } from "../../world/mainland";
 import { CASTLE, COURTYARD_R } from "../../world/mainlandLayout";
 import { mainlandCover, type MainlandCover } from "../../world/mainlandFields";
+import { snowCover } from "../../world/snow";
 import { PALETTE } from "../palette";
 
 /**
@@ -117,6 +118,8 @@ export function createPainter(world: World) {
     ridge: c("#b8d36a"),
     marsh: c("#7fa85a"),
     river: c("#3fb9d6"),
+    snow: c("#eef3f8"),
+    snowShade: c("#c4d3ea"),
   };
 
   /** Writes colour into `out`, returns farm weight in [0,1] and kind into `kindOut[0]`. */
@@ -174,6 +177,18 @@ export function createPainter(world: World) {
     if (Z.channel < 1.2) out.lerp(P.river, 1 - smoothstep(0.75, 1.1, Z.channel));
     const rockiness = smoothstep(0.16, 0.32, slope) * (1 - Z.dune);
     out.lerp(n > 0.5 ? P.rock : P.rockDark, rockiness);
+    // Ashcrown's snow (world/snow.ts): patchy at the line, blue-shaded on steep
+    // faces, rock through on cliffs; only a dusting in the crater.
+    if (Z.volcR < 5600) {
+      const cosA = Math.max(0.05, 1 - slope);
+      let s = snowCover(x, z, h, Math.sqrt(1 - cosA * cosA) / cosA);
+      if (s > 0) {
+        s = smoothstep(0.18, 0.8, s + (forest(x / 48, z / 48) * 0.7 + variation(x / 13 + 9, z / 13) * 0.3) * 0.32 * (1 - s));
+        s *= 1 - 0.8 * (1 - smoothstep(200, 290, Z.volcR));
+        tmp.copy(P.snow).lerp(P.snowShade, smoothstep(0.08, 0.3, slope) * 0.75 + n * 0.12);
+        out.lerp(tmp, s);
+      }
+    }
 
     kindOut[0] = cover.kind;
     // Grass verges along roads (fields start a few metres back): a smooth ramp

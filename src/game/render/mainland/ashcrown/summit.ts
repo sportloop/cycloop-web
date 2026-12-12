@@ -8,14 +8,18 @@ import { mergeParts, paint } from "../../props/countryside-geo";
 import { clothMaterial } from "../../props/kit";
 import { KitBaker, kitLod, meshStats, type Geo } from "../castle/common";
 import { bikeGeometry, carGeometry } from "../plateau/vehicles";
+import { carRoofHeight } from "../../props/cars";
 import { SignAtlas } from "../signage/atlas";
 import { Mesher, signMaterials } from "../signage/mesher";
 import type { KitSteps } from "../steps";
 import type { KitBuild, SiteContext } from "../types";
 import { cafePanel, komBanner, namePanel, observatoryPanel, summitPlate } from "./boards";
 import { bench, cafe, CAFE, CAFE_TABLES, cyclistMonument, flagCloth, flagPole, hotel, HOTEL, kiosk, KIOSK, summitObservatory, telescope, weatherStation } from "./buildings";
-import { sampleAsh, type AshPath } from "./path";
-import { ASH, boulder, cairn, campervan, gantryFrame, puffGeo, railing, summitStone } from "./props";
+import { nearestAsh, sampleAsh, type AshPath } from "./path";
+import { noteParked, noteSeat, seatLocal } from "./seat";
+import { bayLine, carFootprint, Parking, triSurface } from "../../props/parking";
+import { laneGeometry } from "./lane";
+import { ASH, boulder, CAMPERVAN_FOOTPRINT, cairn, campervan, dressFor, gantryFrame, puffGeo, railing, summitStone } from "./props";
 
 /**
  * The top of Mount Ashcrown: the plateau the climb tops out on
@@ -86,6 +90,8 @@ const SITE = {
 };
 /** Crater viewpoint terrace along the road (dz range). */
 const VIEW = { z0: -48, z1: 62 };
+/** The car park's bay width (12 bays along each long side). */
+const SUMMIT_BAY = (SITE.parking.w - 2) / 12;
 /** Summit gate: this far past the KOM line (clear of the race barriers and the finish arch). */
 const GATE = 52;
 
@@ -104,14 +110,17 @@ export function* buildAshcrownSummit(ctx: SiteContext, spec: AshSummitSpec): Kit
   const sc = new THREE.Vector3();
   const pv = new THREE.Vector3();
   const UP = new THREE.Vector3(0, 1, 0);
-  const put = (g: Geo, x: number, y: number, z: number, yaw: number, scale = 1, layer: "solid" | "detail" = "solid", material?: THREE.Material) => {
-    m4.compose(pv.set(x, y, z), q.setFromAxisAngle(UP, yaw), sc.setScalar(scale));
+  const eul = new THREE.Euler();
+  const put = (g: Geo, x: number, y: number, z: number, yaw: number, scale = 1, layer: "solid" | "detail" = "solid", material?: THREE.Material, pitch = 0, roll = 0) => {
+    if (pitch || roll) q.setFromEuler(eul.set(pitch, yaw, roll, "YXZ"));
+    else q.setFromAxisAngle(UP, yaw);
+    m4.compose(pv.set(x, y, z), q, sc.setScalar(scale));
     baker.geo(g, m4, layer, material);
   };
   const { crater } = spec;
   const line = sampleAsh(P, P.komS);
   const folk: FolkSpec[] = [];
-  const person = (x: number, z: number, yaw: number, anim: CrowdAnim, item = Item.None, y = H(x, z)) => folk.push({ x, y, z, yaw, anim, item });
+  const person = (x: number, z: number, yaw: number, anim: CrowdAnim, item = Item.None, y = H(x, z)) => folk.push({ x, y, z, yaw, anim, item, dress: dressFor(rng, x, y, z) });
   const cheer = (): [CrowdAnim, Item] => {
     const r = rng();
     if (r < 0.3) return [CrowdAnim.Clap, Item.None];
@@ -160,6 +169,7 @@ export function* buildAshcrownSummit(ctx: SiteContext, spec: AshSummitSpec): Kit
     g.setAttribute("color", new THREE.Float32BufferAttribute(col, 3));
     g.computeVertexNormals();
     baker.geo(g, undefined, "solid", undefined, false);
+    return g;
   };
   const rect = (x0: number, x1: number, z0: number, z1: number, cell: number) => {
     const nx = Math.max(1, Math.round((x1 - x0) / cell));
@@ -179,13 +189,29 @@ export function* buildAshcrownSummit(ctx: SiteContext, spec: AshSummitSpec): Kit
   const checker = (a: string, b: string) => (i: number, j: number) => ((i + j) % 2 ? a : b);
   const S = SITE;
   const cafeSite = site(S.cafe, CAFE.w, CAFE.d + CAFE.terrace);
+  /** The car park's tarmac (exact mesh height): bay lines and vehicles stand on it. */
+  let lotY: (x: number, z: number) => number = (x, z) => H(x, z) + 0.09;
   {
     const k = S.parking;
     const [x0, x1, z0, z1] = [k.dx - k.w / 2, k.dx + k.w / 2, k.dz - k.d / 2, k.dz + k.d / 2];
-    patch(strip(S.drive, 6), 0.06, () => "#585b61");
-    patch(rect(x0, x1, z0, z1, 3), 0.09, () => "#5d6066");
-    // Bay lines along both long sides.
-    for (let x = x0 + 1; x <= x1 - 0.9; x += (k.w - 2) / 12) for (const z of [z0, z1 - 6]) patch(rect(x - 0.08, x + 0.08, z + 0.4, z + 5.8, 2.7), 0.12, () => "#e8e6df");
+    // The drive: out of a flared mouth flush with the road's edge (square off the road), on to the car park.
+    {
+      const [ax, az] = offSummit(...S.drive[0]);
+      const n = nearestAsh(P, ax, az, Math.max(0, Math.floor((P.komS - 300) / P.step)), Math.min(P.count, Math.ceil((P.summitS + 300) / P.step)));
+      const R = sampleAsh(P, n.s);
+      const side = Math.sign((ax - R.x) * -R.tz + (az - R.z) * R.tx) || 1;
+      const lane = laneGeometry(H, R, side, [...S.drive.slice(1).map(([dx, dz]) => offSummit(dx, dz)), offSummit(S.parking.dx - 4, S.parking.dz - 2)], 6, "#585b61", 0.06);
+      baker.geo(lane.geo, undefined, "solid", undefined, false);
+      ((root.userData.lanes ??= []) as [number, number][][]).push(lane.line);
+    }
+    lotY = triSurface(patch(rect(x0, x1, z0, z1, 3), 0.09, () => "#5d6066"), lotY);
+    // Bay lines along both long sides, draped on the tarmac (render/props/parking.ts).
+    const lines: Geo[] = [];
+    for (let i = 0; i <= 12; i += 1) {
+      const x = x0 + 1 + i * SUMMIT_BAY;
+      for (const z of [z0, z1 - 6]) lines.push(bayLine(lotY, ...offSummit(x, z + 0.4), ...offSummit(x, z + 5.8), 0.16, "#e8e6df"));
+    }
+    baker.geo(mergeParts(lines), undefined, "solid", undefined, false);
     for (const p of S.paths) patch(strip(p, 3), 0.07, () => "#a2978a");
     const f = S.forecourt;
     patch(rect(f.x0, f.x1, f.z0, f.z1, 2.4), 0.1, checker("#b7aea0", "#bdb4a6"));
@@ -223,13 +249,18 @@ export function* buildAshcrownSummit(ctx: SiteContext, spec: AshSummitSpec): Kit
   yield;
 
   // --- Buildings --------------------------------------------------------------------------------
+  /** Record a building's footprint (its footings reach `FOOT` = 1.2 m under its floor). */
+  const building = (what: string, p: { x: number; y: number; z: number; yaw: number }, w: number, d: number) => noteSeat(root, { what, kind: "building", x: p.x, z: p.z, yaw: p.yaw, w, d, base: p.y - 1.2, floor: p.y, access: "the summit car park" });
   const ho = site(S.hotel, HOTEL.w, HOTEL.d + 6);
+  building("hotel", ho, HOTEL.w, HOTEL.d);
   put(hotel(), ho.x, ho.y, ho.z, ho.yaw);
   yield;
   const ca = cafeSite;
   put(cafe(), ca.x, ca.y, ca.z, ca.yaw);
   yield;
+  building("cafe", ca, CAFE.w, CAFE.d);
   const ob = site(S.observatory, 16, 12);
+  building("observatory", ob, 16, 12);
   put(summitObservatory(), ob.x, ob.y, ob.z, ob.yaw);
   const we = site(S.weather, 4, 3);
   put(weatherStation(), we.x, we.y, we.z, we.yaw);
@@ -256,14 +287,24 @@ export function* buildAshcrownSummit(ctx: SiteContext, spec: AshSummitSpec): Kit
     put(flagCloth(c, k * 1.3), x, y, z, -0.6, 1, "solid", clothMaterial());
   });
 
-  // Car park: campervans along the back, cars and the team car (bikes on the roof) along the front.
+  // Car park: campervans along the back (awning over the next bay), cars and the team car (bikes on
+  // the roof) along the front — each centred in its bay on the tarmac, clear of the others and the
+  // people (render/props/parking.ts).
   {
     const k = S.parking;
-    const bay = (k.w - 2) / 12;
-    const spot = (i: number, back: boolean) => offSummit(k.dx - k.w / 2 + 1 + bay * (i + 0.5), k.dz + (back ? k.d / 2 - 3.4 : -k.d / 2 + 3.4));
-    for (const i of [0.5, 3.5, 8.5]) {
-      const [x, z] = spot(i, true);
-      put(campervan(rng), x, H(x, z) + 0.1, z, 0);
+    const lot = new Parking({ surface: lotY, maxFloat: 0.06 });
+    const bayCentre = (i: number, back: boolean) => offSummit(k.dx - k.w / 2 + 1 + SUMMIT_BAY * (i + 0.5), back ? k.dz + k.d / 2 - 2.95 : k.dz - k.d / 2 + 3.1);
+    const people: [number, number][] = [];
+    for (let n = 0; n < 5; n += 1) people.push(offSummit(k.dx - 16 + n * 8, k.dz + 1 + rng() * 2));
+    for (const [x, z] of people) lot.blockCircle(x, z, 0.6);
+    const fv = CAMPERVAN_FOOTPRINT;
+    for (const i of [0, 3, 8]) {
+      // The body in bay i: its footprint's centre 1.13 m towards the awning (+X, bay i + 1).
+      const [bx, bz] = bayCentre(i, true);
+      const v = lot.place(fv, bx, bz, 0, "campervan");
+      if (!v) continue;
+      put(campervan(rng), v.x, v.y, v.z, 0);
+      noteParked(root, "campervan", v);
     }
     const cars: [number, string, "car" | "hatch" | "cinquecento"][] = [
       [1, "#d8d4cb", "hatch"],
@@ -272,15 +313,18 @@ export function* buildAshcrownSummit(ctx: SiteContext, spec: AshSummitSpec): Kit
       [9, "#c8473b", "hatch"],
     ];
     for (const [i, c, kind] of cars) {
-      const [x, z] = spot(i, false);
-      put(carGeometry(kind, c).clone(), x, H(x, z) + 0.1, z, i % 2 ? 0 : Math.PI);
+      const yaw = i % 2 ? 0 : Math.PI;
+      const fp = carFootprint(kind);
+      const [bx, bz] = bayCentre(i, false);
+      const [x, z] = seatLocal(bx, bz, yaw, -fp.cx, -fp.cz);
+      const p = lot.place(fp, x, z, yaw, kind);
+      if (!p) continue;
+      put(carGeometry(kind, c).clone(), p.x, p.y, p.z, yaw, 1, "solid", undefined, p.pitch, p.roll);
+      noteParked(root, kind, p);
       // The team car: four bikes on its roof.
-      if (kind === "car") for (let b = 0; b < 4; b += 1) put(bikeGeometry(["#e2262e", "#2f6fd1", "#f2c84b", "#1d1d22"][b]).clone(), x - 0.6 + b * 0.4, H(x, z) + 1.72, z - 0.3, b % 2 ? 0 : Math.PI, 0.9, "detail");
+      if (kind === "car") for (let b = 0; b < 4; b += 1) put(bikeGeometry(["#e2262e", "#2f6fd1", "#f2c84b", "#1d1d22"][b]).clone(), p.x - 0.6 + b * 0.4, p.y + carRoofHeight(kind) + 0.07, p.z - 0.3, b % 2 ? 0 : Math.PI, 0.9, "detail");
     }
-    for (let n = 0; n < 5; n += 1) {
-      const [x, z] = offSummit(k.dx - 16 + n * 8, k.dz + 1 + rng() * 2);
-      person(x, z, rng() * 6.3, rng() < 0.5 ? CrowdAnim.Wave : CrowdAnim.Idle);
-    }
+    for (const [x, z] of people) person(x, z, rng() * 6.3, rng() < 0.5 ? CrowdAnim.Wave : CrowdAnim.Idle, Item.None, lotY(x, z));
   }
 
   // The summit gate over the road, beyond the KOM line.
@@ -365,8 +409,13 @@ export function* buildAshcrownSummit(ctx: SiteContext, spec: AshSummitSpec): Kit
       const big = rng() < 0.3;
       const size = big ? 1.6 + rng() * 1.6 : 0.7 + rng() * 0.6;
       const fr = (0.7 + ((k % rocks.length) % 4) * 0.5) * size;
-      const seat = Math.min(H(x, z), H(x + fr, z), H(x - fr, z), H(x, z + fr), H(x, z - fr));
-      put(rocks[k % rocks.length].clone(), x, seat - 0.2 - fr * 0.2, z, rng() * 6.3, size, big ? "solid" : "detail");
+      // Bedded half in the ground across its width; none where the rim falls away more than the rock is tall.
+      const ring = [H(x, z), ...Array.from({ length: 8 }, (_, q) => H(x + Math.cos(q * 0.785) * fr, z + Math.sin(q * 0.785) * fr))];
+      const lo = Math.min(...ring);
+      const hi = Math.max(...ring);
+      const yaw = rng() * 6.3;
+      if (hi - lo > 0.8 * fr) continue;
+      put(rocks[k % rocks.length].clone(), x, (lo + hi) / 2 - 0.1, z, yaw, size, big ? "solid" : "detail");
     }
     // Sulphur stains on the crater floor and inner wall (flat painted blobs following the ground).
     for (let k = 0; k < 14; k += 1) {
@@ -495,6 +544,7 @@ export function* buildAshcrownSummit(ctx: SiteContext, spec: AshSummitSpec): Kit
   puffs.count = vents.length * PUFFS_PER_VENT;
   puffs.frustumCulled = false;
   puffs.renderOrder = 2;
+  puffs.name = "ashcrown-summit-steam";
   root.add(puffs);
   const animate = (t: number) => {
     let i = 0;

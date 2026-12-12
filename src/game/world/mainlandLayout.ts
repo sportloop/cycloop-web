@@ -96,68 +96,11 @@ export const CITY = M(882, 505);
 export const STADIUM = M(926, 532);
 
 /**
- * Corner polygon → closed spline control points with tight rounded corners
- * (tangent points + arc midpoint at each corner of radius `r`, and a point
- * every ~110 m along the straights so they stay straight).
+ * Port Cadence crit circuit: the downtown lap round the Vieux Port, the
+ * market, the Old Town hill and the business district — its plan (and the
+ * city's) lives in world/cadenceLayout.ts.
  */
-function roundedLoop(corners: [number, number, number][]): XZ[] {
-  const n = corners.length;
-  const out: XZ[] = [];
-  for (let k = 0; k < n; k += 1) {
-    const [px, pz] = corners[(k - 1 + n) % n];
-    const [cx, cz, r] = corners[k];
-    const [qx, qz] = corners[(k + 1) % n];
-    const li = Math.hypot(cx - px, cz - pz);
-    const lo = Math.hypot(qx - cx, qz - cz);
-    const ix = (cx - px) / li;
-    const iz = (cz - pz) / li;
-    const ox = (qx - cx) / lo;
-    const oz = (qz - cz) / lo;
-    const turn = Math.acos(Math.max(-1, Math.min(1, ix * ox + iz * oz)));
-    const t = r * Math.tan(turn / 2);
-    // Arc midpoint: from the corner towards the inside, r (1/cos(θ/2) − 1) short of the corner.
-    const bx = ox - ix;
-    const bz = oz - iz;
-    const bl = Math.hypot(bx, bz) || 1;
-    const m = r / Math.cos(turn / 2) - r;
-    out.push([cx - ix * t, cz - iz * t], [cx + (bx / bl) * m, cz + (bz / bl) * m], [cx + ox * t, cz + oz * t]);
-    const tn = corners[(k + 1) % n][2] * Math.tan(turn / 2);
-    const free = lo - t - tn;
-    const pieces = Math.floor(free / 110);
-    for (let j = 1; j <= pieces; j += 1) {
-      const f = t + (free * j) / (pieces + 1);
-      out.push([cx + ox * f, cz + oz * f]);
-    }
-  }
-  return out;
-}
-
-/**
- * Port Cadence crit circuit: a technical downtown street circuit (~3.2 km,
- * twelve tight corners) — the long north street past the start/finish
- * (the west road joins it at its middle), the cobbled east street, a jog
- * round the harbour quarter, the south street (the coast road joins it)
- * and a chicane through the old town on the west side. Corner polygon
- * [x, z, corner radius] in world metres; the north / south streets run along
- * the planned junctions (map y 481 / 519).
- */
-const CRIT_N = M(0, 481)[1];
-const CRIT_S = M(0, 519)[1];
-export const CRIT_CORNERS: [number, number, number][] = [
-  [8680, CRIT_N, 14],
-  [9180, CRIT_N, 14],
-  [9180, -7650, 12],
-  [9330, -7650, 12],
-  [9330, -7330, 12],
-  [9130, -7330, 12],
-  [9130, CRIT_S, 14],
-  [8680, CRIT_S, 14],
-  [8680, -7380, 12],
-  [8580, -7380, 12],
-  [8580, -7640, 12],
-  [8680, -7640, 12],
-];
-export const CRIT_LOOP: XZ[] = roundedLoop(CRIT_CORNERS);
+export { CRIT_COURSE, CRIT_LOOP } from "./cadenceLayout";
 
 /**
  * Causeway: from the strand's south end (B) round the mainland's south-west

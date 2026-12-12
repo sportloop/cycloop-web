@@ -3,18 +3,20 @@ import {
   buildTrafficSchedule,
   samplePath,
   vehicleS,
-  VEHICLE_TYPES,
   type PathSample,
   type VehicleType,
 } from "../../world/traffic";
 import type { FrameContext, SystemInit, WorldSystem } from "../systems";
 import { glowMaterial, toonVertexColors } from "../toon";
+import { carModel, unitWheelGeometry, type CarKind } from "../props/cars";
 import { box, colorize, cyl, hullGeometry, instancedOutlineMaterial, merge, sphere, taper, usePaintMask, type Part } from "./kit";
 
 /**
- * Live traffic on the dual carriageway: cars, hatchbacks, vans, buses, trucks
- * and scooters. One InstancedMesh per body type + one for all wheels + one
- * for lamps (+ night headlight beams). Positions are a pure function of world
+ * Live traffic on the dual carriageway: saloons, estates, SUVs, pickups,
+ * hatchbacks, city cars, vans, campervans (the shared models,
+ * render/props/cars.ts), buses, trucks and scooters. Per body model an
+ * InstancedMesh + its ink hull + its lamp lenses (all three sharing one
+ * instance buffer); one for all wheels (+ night headlight beams). Positions are a pure function of world
  * time (see `vehicleS`), so every client sees the same traffic.
  */
 
@@ -26,38 +28,42 @@ type Model = {
   geometry: THREE.BufferGeometry;
   width: number;
   length: number;
-  lampY: number;
+  /** Lamp lenses (absolute, local): head / tail centres [x (±), y, z]. */
+  head: [number, number, number];
+  tail: [number, number, number];
   /** [x, z, radius, width] */
   wheels: [number, number, number, number][];
   palette: string[];
 };
 
 const CAR_COLOURS = ["#e8473b", "#f2b632", "#3aa0e8", "#f6f4ee", "#5cc98a", "#f27f3d", "#ef7fb0", "#2f4f8f", "#9b6be0", "#cfd5de", "#30333f", "#29c4c9"];
+const VAN_COLOURS = ["#f6f6f2", "#f6f6f2", "#e8473b", "#3aa0e8", "#f2b632", "#5cc98a"];
 
-function models(): Record<VehicleType, Model> {
-  const car: Part[] = [
-    box(1.8, 0.62, 4.3, 0, 0.64, 0, "#ffffff", 1),
-    taper(1.72, 2.5, 1.42, 1.6, 0.6, 0, 0.94, -0.25, GLASS, 0, -0.1),
-    box(1.46, 0.1, 1.66, 0, 1.58, -0.35, "#ffffff", 1),
-    box(1.84, 0.24, 0.22, 0, 0.44, 2.17, TRIM),
-    box(1.84, 0.24, 0.22, 0, 0.44, -2.17, TRIM),
-    box(1.82, 0.1, 4.0, 0, 0.36, 0, DARK),
-  ];
-  const hatch: Part[] = [
-    box(1.68, 0.66, 3.6, 0, 0.66, 0, "#ffffff", 1),
-    taper(1.62, 2.5, 1.38, 1.9, 0.66, 0, 0.98, -0.3, GLASS, 0, -0.18),
-    box(1.42, 0.12, 1.95, 0, 1.68, -0.48, "#ffffff", 1),
-    box(1.72, 0.24, 0.2, 0, 0.44, 1.82, TRIM),
-    box(1.72, 0.24, 0.2, 0, 0.44, -1.82, TRIM),
-  ];
-  const van: Part[] = [
-    box(1.98, 1.75, 3.9, 0, 1.33, -0.55, "#ffffff", 1),
-    taper(1.98, 1.25, 1.9, 0.7, 1.0, 0, 0.45, 1.97, "#ffffff", 1, -0.2),
-    taper(1.9, 0.1, 1.86, 0.1, 0.72, 0, 1.45, 2.1, GLASS, 0, -0.32),
-    box(2.0, 0.52, 1.0, 0, 1.78, 1.5, GLASS),
-    box(2.02, 0.26, 5.1, 0, 0.42, -0.05, TRIM),
-    box(2.0, 0.08, 3.9, 0, 2.24, -0.55, "#f6f6f6"),
-  ];
+/**
+ * Body models per schedule type. Cars, hatches and vans come in several
+ * shapes (the shared parked-car models, render/props/cars.ts), picked per
+ * vehicle (`variantOf`) so the schedule — and every client's traffic — is
+ * unchanged.
+ */
+const VARIANTS: Record<VehicleType, string[]> = {
+  car: ["car", "estate", "suv", "car", "pickup", "estate"],
+  hatch: ["hatch", "cinquecento", "hatch"],
+  van: ["van", "campervan", "van"],
+  bus: ["bus"],
+  truck: ["truck"],
+  scooter: ["scooter"],
+};
+const variantOf = (v: { type: VehicleType; colour: number }) => {
+  const list = VARIANTS[v.type];
+  return list[Math.floor(v.colour / 7) % list.length];
+};
+
+function shared(kind: CarKind, palette: string[]): Model {
+  const m = carModel(kind);
+  return { geometry: m.geometry, width: m.width, length: m.length, head: m.head, tail: m.tail, wheels: m.wheels, palette };
+}
+
+function models(): Record<string, Model> {
   const bus: Part[] = [
     box(2.5, 2.55, 11.2, 0, 1.62, 0, "#ffffff", 1),
     box(2.54, 0.95, 10.2, 0, 2.15, 0.15, GLASS),
@@ -89,16 +95,23 @@ function models(): Record<VehicleType, Model> {
     sphere(0.2, 0, 1.68, -0.15, "#ffffff", 1),
     box(0.3, 0.1, 0.06, 0, 1.68, 0.05, GLASS),
   ];
+  // Lamps at the old normalised spots (±0.34 W, lampY, ±0.505 L).
+  const lamps = (w: number, l: number, y: number) => ({ head: [0.34 * w, y, 0.505 * l] as [number, number, number], tail: [0.36 * w, y, -0.505 * l] as [number, number, number] });
   return {
-    car: { geometry: merge(car), width: 1.8, length: 4.4, lampY: 0.72, wheels: quad(0.82, 1.38, -1.38, 0.36), palette: CAR_COLOURS },
-    hatch: { geometry: merge(hatch), width: 1.7, length: 3.7, lampY: 0.75, wheels: quad(0.78, 1.15, -1.15, 0.35), palette: CAR_COLOURS },
-    van: { geometry: merge(van), width: 2.0, length: 5.1, lampY: 0.8, wheels: quad(0.88, 1.75, -1.75, 0.4), palette: ["#f6f6f2", "#f6f6f2", "#e8473b", "#3aa0e8", "#f2b632", "#5cc98a"] },
-    bus: { geometry: merge(bus), width: 2.5, length: 11.3, lampY: 0.85, wheels: quad(1.08, 3.6, -3.3, 0.52), palette: ["#f2c12e", "#2fb3a8", "#e8473b", "#3a7fe0"] },
+    car: shared("car", CAR_COLOURS),
+    estate: shared("estate", CAR_COLOURS),
+    suv: shared("suv", CAR_COLOURS),
+    pickup: shared("pickup", ["#e8473b", "#3a7fe0", "#f6f4ee", "#2f7fd1", "#30333f", "#5fae4a"]),
+    hatch: shared("hatch", CAR_COLOURS),
+    cinquecento: shared("cinquecento", ["#f2b632", "#9ad1c4", "#e8473b", "#f6f4ee", "#7fb2e8", "#5cc98a"]),
+    van: shared("van", VAN_COLOURS),
+    campervan: shared("campervan", ["#e8473b", "#3aa0e8", "#f2b632", "#5cc98a", "#f27f3d", "#9b6be0"]),
+    bus: { geometry: merge(bus), width: 2.5, length: 11.3, ...lamps(2.5, 11.3, 0.85), wheels: quad(1.08, 3.6, -3.3, 0.52), palette: ["#f2c12e", "#2fb3a8", "#e8473b", "#3a7fe0"] },
     truck: {
       geometry: merge(truck),
       width: 2.5,
       length: 10.3,
-      lampY: 0.9,
+      ...lamps(2.5, 10.3, 0.9),
       wheels: [...quad(1.05, 4.0, -2.7, 0.52), ...quad(1.05, -4.0, -4.0, 0.52).slice(0, 2)],
       palette: ["#e8473b", "#3a7fe0", "#2fa860", "#f27f3d", "#7c4fd6", "#f2c12e"],
     },
@@ -106,7 +119,8 @@ function models(): Record<VehicleType, Model> {
       geometry: merge(scooter),
       width: 0.5,
       length: 1.6,
-      lampY: 0.85,
+      head: [0.0, 0.85, 0.81],
+      tail: [0.0, 0.85, -0.81],
       wheels: [
         [0, 0.62, 0.26, 0.14],
         [0, -0.6, 0.26, 0.14],
@@ -126,24 +140,18 @@ function quad(x: number, zf: number, zr: number, r: number): [number, number, nu
   ];
 }
 
-function wheelGeometry() {
-  const tyre = new THREE.CylinderGeometry(1, 1, 1, 12);
-  tyre.rotateZ(Math.PI / 2);
-  const hub = new THREE.CylinderGeometry(0.55, 0.55, 1.06, 6);
-  hub.rotateZ(Math.PI / 2);
-  return merge([colorize(tyre, "#24252c"), colorize(hub, "#c9cfd8")]);
-}
-
-function lampGeometry() {
-  // Normalised: x scaled by vehicle width, z by length. Quads 0.16 m tall.
+/** Head + tail lenses for one model (absolute positions; one pair when x = 0). */
+function lampGeometry(m: Model) {
   const parts: Part[] = [];
-  for (const s of [-1, 1]) {
-    const head = new THREE.PlaneGeometry(0.22, 0.18);
-    head.translate(s * 0.34, 0, 0.505);
+  for (const s of m.head[0] ? [-1, 1] : [0]) {
+    const head = new THREE.PlaneGeometry(0.24, 0.14);
+    head.translate(s * m.head[0], m.head[1], m.head[2]);
     parts.push(colorize(head, "#fff6d6"));
-    const tail = new THREE.PlaneGeometry(0.2, 0.16);
+  }
+  for (const s of m.tail[0] ? [-1, 1] : [0]) {
+    const tail = new THREE.PlaneGeometry(0.16, 0.16);
     tail.rotateY(Math.PI);
-    tail.translate(s * 0.36, 0, -0.505);
+    tail.translate(s * m.tail[0], m.tail[1], m.tail[2]);
     parts.push(colorize(tail, "#ff3030"));
   }
   return merge(parts);
@@ -173,46 +181,50 @@ export function createVehicleSystem(init: SystemInit): WorldSystem | null {
 
   const bodyMat = usePaintMask(toonVertexColors({ thickness: 0 }));
   const hullMat = instancedOutlineMaterial(0.045);
-  const hulls = {} as Record<VehicleType, THREE.InstancedMesh>;
-  const bodies = {} as Record<VehicleType, THREE.InstancedMesh>;
+  const keys = Object.keys(M);
+  const keyOf = sched.vehicles.map((v) => keys.indexOf(variantOf(v)));
+  const bodies: THREE.InstancedMesh[] = [];
+  const hulls: THREE.InstancedMesh[] = [];
+  const lampMeshes: THREE.InstancedMesh[] = [];
+  const lampMat = glowMaterial("#ffffff");
+  lampMat.vertexColors = true;
+  lampMat.side = THREE.DoubleSide;
+  lampMat.toneMapped = false;
   let wheelCap = 0;
   let total = 0;
-  for (const type of VEHICLE_TYPES) {
-    const n = Math.max(1, sched.vehicles.filter((v) => v.type === type).length);
+  keys.forEach((key, ki) => {
+    const n = Math.max(1, keyOf.filter((k) => k === ki).length);
     total += n;
-    wheelCap += n * M[type].wheels.length;
-    const mesh = new THREE.InstancedMesh(M[type].geometry, bodyMat, n);
-    mesh.name = `traffic-${type}`;
+    wheelCap += n * M[key].wheels.length;
+    const mesh = new THREE.InstancedMesh(M[key].geometry, bodyMat, n);
+    mesh.name = `traffic-${key}`;
     mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     mesh.castShadow = true;
     mesh.frustumCulled = false;
     mesh.count = 0;
     // Allocate instanceColor up-front.
     mesh.setColorAt(0, new THREE.Color(1, 1, 1));
-    bodies[type] = mesh;
+    bodies.push(mesh);
     root.add(mesh);
-    const hull = new THREE.InstancedMesh(hullGeometry(M[type].geometry), hullMat, n);
-    hull.instanceMatrix = mesh.instanceMatrix; // share the same buffer
+    // Ink hull and lamp lenses share the body's instance matrices.
+    const hull = new THREE.InstancedMesh(hullGeometry(M[key].geometry), hullMat, n);
+    hull.instanceMatrix = mesh.instanceMatrix;
     hull.frustumCulled = false;
     hull.count = 0;
-    hulls[type] = hull;
+    hulls.push(hull);
     root.add(hull);
-  }
-  const wheels = new THREE.InstancedMesh(wheelGeometry(), toonVertexColors({ thickness: 0 }), wheelCap);
+    const lamp = new THREE.InstancedMesh(lampGeometry(M[key]), lampMat, n);
+    lamp.instanceMatrix = mesh.instanceMatrix;
+    lamp.frustumCulled = false;
+    lamp.count = 0;
+    lampMeshes.push(lamp);
+    root.add(lamp);
+  });
+  const wheels = new THREE.InstancedMesh(unitWheelGeometry(), toonVertexColors({ thickness: 0 }), wheelCap);
   wheels.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
   wheels.frustumCulled = false;
   wheels.count = 0;
   root.add(wheels);
-
-  const lampMat = glowMaterial("#ffffff");
-  lampMat.vertexColors = true;
-  lampMat.side = THREE.DoubleSide;
-  lampMat.toneMapped = false;
-  const lamps = new THREE.InstancedMesh(lampGeometry(), lampMat, total);
-  lamps.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-  lamps.frustumCulled = false;
-  lamps.count = 0;
-  root.add(lamps);
 
   const beamMat = glowMaterial("#ffffff");
   beamMat.vertexColors = true;
@@ -227,7 +239,10 @@ export function createVehicleSystem(init: SystemInit): WorldSystem | null {
   root.add(beams);
 
   // Per-vehicle constant colour.
-  const colours = sched.vehicles.map((v) => new THREE.Color(M[v.type].palette[v.colour % M[v.type].palette.length]));
+  const colours = sched.vehicles.map((v, k) => {
+    const pal = M[keys[keyOf[k]]].palette;
+    return new THREE.Color(pal[v.colour % pal.length]);
+  });
 
   // Hidden inside the tunnels beyond the dark end caps.
   const sMin = net.portals[0].pathS - 55;
@@ -243,8 +258,7 @@ export function createVehicleSystem(init: SystemInit): WorldSystem | null {
     maxZ = Math.max(maxZ, hw.zs[i]);
   }
 
-  const counts = new Int32Array(VEHICLE_TYPES.length);
-  const typeIndex = sched.vehicles.map((v) => VEHICLE_TYPES.indexOf(v.type));
+  const counts = new Int32Array(keys.length);
   const smp: PathSample = { x: 0, y: 0, z: 0, tx: 0, tz: 1, grade: 0 };
   const vm = new THREE.Matrix4();
   const tm = new THREE.Matrix4();
@@ -281,7 +295,8 @@ export function createVehicleSystem(init: SystemInit): WorldSystem | null {
         const ddx = x - cam.x;
         const ddz = z - cam.z;
         if (ddx * ddx + ddz * ddz > VIEW_DISTANCE * VIEW_DISTANCE) continue;
-        const model = M[v.type];
+        const ki = keyOf[k];
+        const model = M[keys[ki]];
         const yaw = Math.atan2(smp.tx * lane.dir, smp.tz * lane.dir);
         const pitch = -Math.atan(smp.grade * lane.dir);
         // tiny body bounce
@@ -290,8 +305,8 @@ export function createVehicleSystem(init: SystemInit): WorldSystem | null {
         q.setFromEuler(e);
         p.set(x, smp.y + 0.06 + bob, z);
         vm.compose(p, q, one);
-        const mesh = bodies[v.type];
-        const idx = counts[typeIndex[k]]++;
+        const mesh = bodies[ki];
+        const idx = counts[ki]++;
         mesh.setMatrixAt(idx, vm);
         mesh.setColorAt(idx, colours[k]);
 
@@ -310,10 +325,6 @@ export function createVehicleSystem(init: SystemInit): WorldSystem | null {
           wm.multiplyMatrices(vm, tm);
           wheels.setMatrixAt(wc++, wm);
         }
-        tm.makeScale(model.width, 1, model.length);
-        tm.setPosition(0, model.lampY, 0);
-        wm.multiplyMatrices(vm, tm);
-        lamps.setMatrixAt(lc, wm);
         if (night > 0.25) {
           tm.makeTranslation(0, 0.05 - bob, model.length / 2);
           wm.multiplyMatrices(vm, tm);
@@ -321,18 +332,16 @@ export function createVehicleSystem(init: SystemInit): WorldSystem | null {
         }
         lc += 1;
       }
-      for (let ti = 0; ti < VEHICLE_TYPES.length; ti += 1) {
-        const t = VEHICLE_TYPES[ti];
-        const mesh = bodies[t];
-        mesh.count = counts[ti];
-        hulls[t].count = counts[ti];
+      for (let ki = 0; ki < keys.length; ki += 1) {
+        const mesh = bodies[ki];
+        mesh.count = counts[ki];
+        hulls[ki].count = counts[ki];
+        lampMeshes[ki].count = counts[ki];
         mesh.instanceMatrix.needsUpdate = true;
         if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
       }
       wheels.count = wc;
       wheels.instanceMatrix.needsUpdate = true;
-      lamps.count = lc;
-      lamps.instanceMatrix.needsUpdate = true;
       // Lamps: pale lenses by day, glowing at night.
       const glow = 0.85 + night * 1.6;
       lampColor.setRGB(glow, glow, glow);

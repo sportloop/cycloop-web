@@ -5,6 +5,7 @@ import { pball } from "../../props/kit";
 import { masonry, masonryMaterial, mergeVC } from "../foothills/common";
 import { Sink } from "../plateau/common";
 import type { KitSteps } from "../steps";
+import { resolveFlush } from "../flush";
 import type { KitBuild } from "../types";
 
 /**
@@ -69,6 +70,22 @@ export class Facets {
   pos: number[] = [];
   col: number[] = [];
   private c = new THREE.Color();
+  /** First vertex of each part (a solid: `closedStrip` marks its own): flush faces between parts are resolved (mainland/flush.ts). */
+  starts: number[] = [];
+  /** Start a new part here. */
+  part() {
+    const v = this.pos.length / 3;
+    if (this.starts[this.starts.length - 1] !== v) this.starts.push(v);
+    return this;
+  }
+  /** Each part's first vertex and vertex count (everything before the first mark is one part). */
+  ranges() {
+    const n = this.pos.length / 3;
+    const s = [0, ...this.starts.filter((v) => v > 0 && v < n), n];
+    const r: number[] = [];
+    for (let i = 0; i + 1 < s.length; i += 1) if (s[i + 1] > s[i]) r.push(s[i], s[i + 1] - s[i]);
+    return r;
+  }
   tri(a: P3, b: P3, c: P3, col: string) {
     this.pos.push(a.x, a.y, a.z, b.x, b.y, b.z, c.x, c.y, c.z);
     this.c.set(col);
@@ -86,6 +103,7 @@ export class Facets {
     const g = new THREE.BufferGeometry();
     g.setAttribute("position", new THREE.Float32BufferAttribute(this.pos, 3));
     g.setAttribute("color", new THREE.Float32BufferAttribute(this.col, 3));
+    resolveFlush(g, this.ranges());
     g.computeVertexNormals();
     return g;
   }

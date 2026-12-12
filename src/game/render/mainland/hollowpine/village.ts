@@ -7,6 +7,7 @@ import { Builder, kitOf } from "../features/common";
 import { Pacer, nightQuad, tickPlateau } from "../plateau/common";
 import type { KitSteps } from "../steps";
 import type { KitBuild, SiteContext } from "../types";
+import { BUILDING_RULES, footprintGround, registerBuilding } from "../standalone";
 import { footprint, logPile, nearestOnEdges, put, rngOf, yawTo } from "./common";
 
 /**
@@ -186,11 +187,13 @@ function squareParts() {
     const g: Geo[] = [pbox(1.8, 0.08, 0.5, "#8b6038", 0, 0.45, 0), pbox(1.8, 0.5, 0.08, "#8b6038", 0, 0.55, -0.25), pbox(0.08, 0.45, 0.45, "#333", -0.8, 0, 0), pbox(0.08, 0.45, 0.45, "#333", 0.8, 0, 0)];
     for (const p of g) parts.push(put(p, Math.sin(a) * 6, 0, Math.cos(a) * 6, a + Math.PI));
   }
+  // Bike rack at the square's edge, where the ground falls away: the hoops are
+  // set 0.7 m deep so they reach it.
   for (let i = 0; i < 5; i += 1) {
     const x = -2 + i;
-    parts.push(prod(new THREE.Vector3(x, 0, 8), new THREE.Vector3(x, 0.8, 8), 0.04, "#3c5a7a", 5));
+    parts.push(prod(new THREE.Vector3(x, -0.7, 8), new THREE.Vector3(x, 0.8, 8), 0.04, "#3c5a7a", 5));
     parts.push(prod(new THREE.Vector3(x, 0.8, 8), new THREE.Vector3(x, 0.8, 8.8), 0.04, "#3c5a7a", 5));
-    parts.push(prod(new THREE.Vector3(x, 0.8, 8.8), new THREE.Vector3(x, 0, 8.8), 0.04, "#3c5a7a", 5));
+    parts.push(prod(new THREE.Vector3(x, 0.8, 8.8), new THREE.Vector3(x, -0.7, 8.8), 0.04, "#3c5a7a", 5));
   }
   return parts;
 }
@@ -236,6 +239,7 @@ export function* villageSteps(ctx: SiteContext, spec: VillageSpec): KitSteps<Kit
     const s = site(HP.church[0], HP.church[1], 16);
     const f = footprint(ctx.heightAt, s.x, s.z, 10, 24, s.yaw);
     const y = f.hi + 0.3;
+    registerBuilding({ name: "church", x: s.x, z: s.z, w: 10, d: 24, yaw: s.yaw, floor: y });
     place(churchParts(y - f.lo + 0.6), s.x, s.z, s.yaw, y);
     taken.push({ x: s.x, z: s.z, r: 16 });
   }
@@ -252,6 +256,7 @@ export function* villageSteps(ctx: SiteContext, spec: VillageSpec): KitSteps<Kit
     const c = site(bx, bz, 15);
     const f = footprint(ctx.heightAt, c.x, c.z, 12, 16, c.yaw);
     const cy = f.hi + 0.3;
+    registerBuilding({ name: "café", x: c.x, z: c.z, w: 12, d: 16, yaw: c.yaw, floor: cy });
     const cafe = cafeParts(cy - f.lo + 0.6, rng);
     place(cafe.parts, c.x, c.z, c.yaw, cy);
     night(cafe.lit, c.x, c.z, c.yaw, cy);
@@ -295,8 +300,10 @@ export function* villageSteps(ctx: SiteContext, spec: VillageSpec): KitSteps<Kit
     // Clear of the road incl. the balcony side.
     if (spec.roadDist(c.x, c.z) < d / 2 + 4) continue;
     const f = footprint(ctx.heightAt, c.x, c.z, w + 2, d + 3, yaw);
-    if (f.hi - f.lo > 3.2) continue;
+    // Flat ground only (render/mainland/standalone.ts BUILDING_RULES): no chalet hung off the fell on a plinth.
+    if (f.hi - f.lo > BUILDING_RULES.range - 0.25) continue;
     const y = f.hi + 0.25;
+    registerBuilding({ name: `chalet ${built + 1}`, x: c.x, z: c.z, w, d, yaw, floor: y });
     const ch = chaletParts(w, d, y - f.lo + 0.7, rng);
     place(ch.parts, c.x, c.z, yaw, y);
     night(ch.lit, c.x, c.z, yaw, y);
@@ -317,11 +324,26 @@ export function* chairliftSteps(ctx: SiteContext): KitSteps<KitBuild> {
   const root = new THREE.Group();
   root.name = "hollowpine-chairlift";
   const b = new Builder();
-  const [ax, az] = CHAIRLIFT.bottom;
-  const [bx, bz] = CHAIRLIFT.top;
+  const [ax0, az0] = CHAIRLIFT.bottom;
+  const [bx0, bz0] = CHAIRLIFT.top;
+  const L0 = Math.hypot(bx0 - ax0, bz0 - az0);
+  const ux = (bx0 - ax0) / L0;
+  const uz = (bz0 - az0) / L0;
+  // Each station on the flattest ground within a few metres along the line
+  // (stations stand on a levelled pad, not hung off the fell on a plinth).
+  const flattest = (x: number, z: number, t0: number, t1: number) => {
+    let best = { x, z, r: Infinity };
+    for (let t = t0; t <= t1; t += 2) {
+      const px = x + ux * t;
+      const pz = z + uz * t;
+      const f = footprintGround(ctx.heightAt, px, pz, 8, 9, yawTo(ux, uz));
+      if (f.hi - f.lo < best.r - 0.05) best = { x: px, z: pz, r: f.hi - f.lo };
+    }
+    return [best.x, best.z] as const;
+  };
+  const [ax, az] = flattest(ax0, az0, -14, 14);
+  const [bx, bz] = flattest(bx0, bz0, -30, 14);
   const L = Math.hypot(bx - ax, bz - az);
-  const ux = (bx - ax) / L;
-  const uz = (bz - az) / L;
   // Right of travel (uphill): (-uz, ux).
   const rx = -uz;
   const rz = ux;
@@ -359,9 +381,12 @@ export function* chairliftSteps(ctx: SiteContext): KitSteps<KitBuild> {
     [0, ax, az],
     [1, bx, bz],
   ] as const) {
-    const g = ctx.heightAt(sx, sz);
+    // Pad level with its highest ground (not dug in), its concrete reaching down to the lowest.
+    const fg = footprintGround(ctx.heightAt, sx, sz, 8, 9, yaw);
+    const g = fg.hi + 0.05;
+    registerBuilding({ name: `chairlift ${k ? "top" : "bottom"} station`, x: sx, z: sz, w: 8, d: 9, yaw, floor: g, access: k ? "the chairlift" : undefined, terraced: "lift station on a concrete pad, its line fixed up the fell" });
     const parts: Geo[] = [];
-    parts.push(pbox(8, 1.2, 9, "#a9a49a", 0, -0.6, 0));
+    parts.push(pbox(8, g - fg.lo + 0.6, 9, "#a9a49a", 0, fg.lo - g - 0.6, 0));
     parts.push(pcyl(LAT + 0.2, LAT + 0.2, 0.3, "#c8372d", 0, 4.4, k ? -2 : 2, 16));
     parts.push(pbox(1.2, 4.4, 1.2, "#5f6c76", 0, 0, k ? -2 : 2));
     for (const px of [-3.6, 3.6]) for (const pz of [-4, 4]) parts.push(pbox(0.25, 5.4, 0.25, "#5f6c76", px, 0.6, pz));

@@ -380,34 +380,47 @@ function pineTier(radius: number, height: number, baseY: number, seed: number, d
   return paintGradient(g.toNonIndexed(), dark, light, baseY - 0.3, baseY + height);
 }
 
-/** Pine with a matching 3-cone impostor. */
+/** Pine with an impostor of the same silhouette: the five tiers as plain low-poly cones. */
 export function pineTree(): TreeGeometry {
   const hi = pineGeometry();
-  const parts: Geo[] = [paint(limb(v3(0, -0.2, 0), v3(0, 2.4, 0), 0.32, 0.2, 5), "#4f321f")];
-  const tiers: [number, number, number, string][] = [
-    [2.5, 3.2, 1.6, "#2b6e40"],
-    [1.85, 2.9, 3.9, "#367c48"],
-    [1.1, 2.6, 6.0, "#4a9655"],
-  ];
-  for (const [r, h, y, c] of tiers) parts.push(paint(at(new THREE.ConeGeometry(r, h, 6), 0, y + h / 2, 0), c));
+  const parts: Geo[] = [paint(limb(v3(0, -0.2, 0), v3(0, 2.6, 0), 0.34, 0.2, 5), "#4f321f")];
+  PINE_TIERS.forEach(([r, h, y], i) => {
+    const t = i / (PINE_TIERS.length - 1);
+    const c = new THREE.Color("#2b6e40").lerp(new THREE.Color("#4a9655"), t).getStyle();
+    // The hi tiers' skirts droop ~0.4 m and flare ~1.1×: match it so the hand-over doesn't pop.
+    parts.push(paint(at(new THREE.ConeGeometry(r * 1.1, h + 0.3, 7), 0, y - 0.3 + (h + 0.3) / 2, 0), c));
+  });
   return { hi, lo: mergeParts(parts), canopyBase: 1.6, height: 8.8 };
 }
 
-export function pineGeometry(): Geo {
+/** The pine's tiers: [radius, height, base y] (snowProps.ts caps the same table). */
+export const PINE_TIERS: readonly (readonly [number, number, number])[] = [
+  [2.3, 2.5, 1.9],
+  [1.9, 2.3, 3.4],
+  [1.5, 2.1, 4.8],
+  [1.05, 1.9, 6.1],
+  [0.6, 1.6, 7.2],
+];
+
+/**
+ * The one pine model (≈ 4.6 m wide, 8.8 m tall): short trunk, five plump
+ * scalloped tiers shaded dark → light. Kits that want variety pass a
+ * `variant` (seed): the scallops turn, the greens drift a little (bluer /
+ * yellower, lighter / darker) and the tiers vary slightly in width — same
+ * silhouette and standard as the flora species (variant 0 = the species).
+ */
+export function pineGeometry(variant = 0): Geo {
   const parts: Geo[] = [];
   trunk(parts, [[v3(0, -0.2, 0), v3(0, 2.6, 0), 0.34, 0.2]], "#4f321f", "#7a5233");
-  const tiers: [number, number, number][] = [
-    [2.3, 2.5, 1.9],
-    [1.9, 2.3, 3.4],
-    [1.5, 2.1, 4.8],
-    [1.05, 1.9, 6.1],
-    [0.6, 1.6, 7.2],
-  ];
-  tiers.forEach(([r, h, y], i) => {
-    const t = i / (tiers.length - 1);
-    const dark = new THREE.Color("#1f5a36").lerp(new THREE.Color("#2b6e40"), t).getStyle();
-    const light = new THREE.Color("#3f9150").lerp(new THREE.Color("#5cae5c"), t).getStyle();
-    parts.push(pineTier(r, h, y, i * 0.7, dark, light));
+  const rnd = (k: number) => (variant ? (Math.abs(Math.sin(variant * 12.9898 + k * 78.233) * 43758.5453) % 1) - 0.5 : 0);
+  const hueShift = rnd(1) * 0.05;
+  const lightShift = rnd(2) * 0.08;
+  PINE_TIERS.forEach(([r, h, y], i) => {
+    const t = i / (PINE_TIERS.length - 1);
+    const shade = (c: THREE.Color) => c.offsetHSL(hueShift, 0, lightShift).getStyle();
+    const dark = shade(new THREE.Color("#1f5a36").lerp(new THREE.Color("#2b6e40"), t));
+    const light = shade(new THREE.Color("#3f9150").lerp(new THREE.Color("#5cae5c"), t));
+    parts.push(pineTier(r * (1 + rnd(10 + i) * 0.14), h, y, i * 0.7 + rnd(20 + i) * 2, dark, light));
   });
   return mergeParts(parts);
 }

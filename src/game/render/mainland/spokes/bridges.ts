@@ -1,9 +1,11 @@
 import * as THREE from "three";
+import { STONE_PARAPET } from "../../../world/bridgeDeck";
 import { pball, pbox, pcyl, prod, v3 } from "../../props/kit";
 import type { Frame } from "../features/common";
+import { bandStrip, clearRun, quadFacing } from "../solid";
 import type { KitSteps } from "../steps";
 import type { KitBuild, SiteContext } from "../types";
-import { Facets, SpokesBuilder, STONE, TIMBER, gullFlock, hash01, lodSwitch, spokesKit, type P3 } from "./common";
+import { Facets, SpokesBuilder, STONE, TIMBER, gullFlock, lodSwitch, spokesKit, type P3 } from "./common";
 
 /**
  * The Spokes' crossings, built over their road edges (the deck surface is
@@ -45,6 +47,28 @@ function beam(fc: Facets, a: P3, b: P3, w: number, h: number, col: string) {
   fc.quad(a0, b0, b1, a1, col); // bottom
   fc.quad(a1, b1, b2, a2, col); // +side
   fc.quad(a0, a3, b3, b0, col); // −side
+  quadFacing(fc, a0, a1, a2, a3, { x: a.x - b.x, y: a.y - b.y, z: a.z - b.z }, col); // end caps
+  quadFacing(fc, b0, b1, b2, b3, { x: b.x - a.x, y: b.y - a.y, z: b.z - a.z }, col);
+}
+
+/**
+ * Square pier at frame `f`, reaching `dir` (+1 / -1) along it from the frame (so it caps a wall
+ * that ends there), centred `lat` across, `half` wide each way, `len` long, from `lo` to `top`,
+ * with a cap slab overhanging 0.08 all round.
+ */
+function endPier(sides: Facets, caps: Facets, f: Frame, dir: number, lat: number, half: number, len: number, lo: number, top: number, col: string, cap: string) {
+  const p = (u: number, l: number, y: number): P3 => ({ x: f.x + f.tx * u * dir + f.rx * l, y, z: f.z + f.tz * u * dir + f.rz * l });
+  const box = (fc: Facets, u0: number, u1: number, l0: number, l1: number, y0: number, y1: number, c: string) => {
+    // Corners: a = (u0,l0) b = (u1,l0) c = (u1,l1) d = (u0,l1); winding flips with dir (mirrored along).
+    const q = (A: P3, B: P3, C: P3, D: P3) => (dir < 0 ? fc.quad(A, B, C, D, c) : fc.quad(D, C, B, A, c));
+    q(p(u0, l0, y0), p(u1, l0, y0), p(u1, l0, y1), p(u0, l0, y1));
+    q(p(u1, l1, y0), p(u0, l1, y0), p(u0, l1, y1), p(u1, l1, y1));
+    q(p(u0, l1, y0), p(u0, l0, y0), p(u0, l0, y1), p(u0, l1, y1));
+    q(p(u1, l0, y0), p(u1, l1, y0), p(u1, l1, y1), p(u1, l0, y1));
+    q(p(u0, l0, y1), p(u1, l0, y1), p(u1, l1, y1), p(u0, l1, y1));
+  };
+  box(sides, -0.05, len, lat - half, lat + half, lo, top - 0.14, col);
+  box(caps, -0.13, len + 0.08, lat - half - 0.08, lat + half + 0.08, top - 0.14, top, cap);
 }
 
 // ---------------------------------------------------------------------------
@@ -57,9 +81,12 @@ export type StoneBridgeSpec = {
   /** Road half width. */
   half: number;
   name: string;
+  /** Another road's pavement at (x, z) (parapets stop short of it). */
+  otherRoad?: (x: number, z: number) => boolean;
 };
 
-const PARAPET = 1.1;
+/** Parapet wall top over the road (its coping adds 0.16: world/bridgeDeck.ts STONE_PARAPET, where gantry legs stand). */
+const PARAPET = STONE_PARAPET.top - 0.16;
 const BAY = 22;
 const PIER = 3.4;
 const RISE = 5.2;
@@ -69,8 +96,8 @@ export function* stoneBridgeSteps(ctx: SiteContext, spec: StoneBridgeSpec): KitS
   const root = new THREE.Group();
   root.name = `spokes-bridge:${spec.name}`;
   const H = ctx.heightAt;
-  const inner = spec.half + 0.35;
-  const outer = inner + 0.55;
+  const inner = spec.half + STONE_PARAPET.inset;
+  const outer = inner + STONE_PARAPET.width;
   const len = F[F.length - 1].s;
   // Wet span: where the bed under the centreline is below the water.
   let sA = 0;
@@ -112,34 +139,14 @@ export function* stoneBridgeSteps(ctx: SiteContext, spec: StoneBridgeSpec): KitS
     const lo0 = so0 ?? Math.min(bed(f0), H(f0.x, f0.z) - 0.5);
     const lo1 = so1 ?? Math.min(bed(f1), H(f1.x, f1.z) - 0.5);
     for (const sd of [-1, 1]) {
+      // Outer face (spandrel), from the soffit / bed up to the parapet's foot.
       const w = sd * outer;
-      // Outer face (spandrel + parapet), from the soffit / bed to the parapet top.
       const a0 = at(f0, w, lo0);
       const a1 = at(f1, w, lo1);
-      const t0 = at(f0, w, f0.y + PARAPET + 0.16);
-      const t1 = at(f1, w, f1.y + PARAPET + 0.16);
+      const t0 = at(f0, w, f0.y - 0.05);
+      const t1 = at(f1, w, f1.y - 0.05);
       if (sd > 0) walls.quad(a0, a1, t1, t0, face);
       else walls.quad(a1, a0, t0, t1, face);
-      // Parapet inner face.
-      const wi = sd * inner;
-      const i0 = at(f0, wi, f0.y - 0.05);
-      const i1 = at(f1, wi, f1.y - 0.05);
-      const j0 = at(f0, wi, f0.y + PARAPET + 0.16);
-      const j1 = at(f1, wi, f1.y + PARAPET + 0.16);
-      if (sd > 0) walls.quad(i1, i0, j0, j1, STONE.dark);
-      else walls.quad(i0, i1, j1, j0, STONE.dark);
-      // Coping on top (overhanging a little both sides).
-      const c0 = at(f0, sd * (inner - 0.08), f0.y + PARAPET + 0.16);
-      const c1 = at(f1, sd * (inner - 0.08), f1.y + PARAPET + 0.16);
-      const d0 = at(f0, sd * (outer + 0.1), f0.y + PARAPET + 0.16);
-      const d1 = at(f1, sd * (outer + 0.1), f1.y + PARAPET + 0.16);
-      if (sd > 0) tops.quad(c0, d0, d1, c1, STONE.coping);
-      else tops.quad(d0, c0, c1, d1, STONE.coping);
-      // Kerb strip between the carriageway and the parapet.
-      const k0 = at(f0, sd * (spec.half - 0.1), f0.y + 0.08);
-      const k1 = at(f1, sd * (spec.half - 0.1), f1.y + 0.08);
-      if (sd > 0) tops.quad(k0, i0, i1, k1, STONE.dark);
-      else tops.quad(i0, k0, k1, i1, STONE.dark);
     }
     // Arch soffit (barrel underside), facing down.
     if (so0 !== null && so1 !== null) {
@@ -162,6 +169,29 @@ export function* stoneBridgeSteps(ctx: SiteContext, spec: StoneBridgeSpec): KitS
       else walls.quad(l, r, rt, lt, STONE.pier);
     }
     if (i % 60 === 59) yield;
+  }
+  // Parapet, coping and kerb: closed strips (solid.ts) along the deck, each side
+  // stopping short of any other road meeting the bridge end, closed by a capped
+  // square pier.
+  const other = spec.otherRoad ?? (() => false);
+  for (const sd of [-1, 1]) {
+    const [i0, i1] = clearRun(F.length, (i) => [inner - 0.25, outer + 0.3].some((l) => [0, 0.6].some((u) => other(F[i].x + F[i].rx * sd * l + F[i].tx * u, F[i].z + F[i].rz * sd * l + F[i].tz * u))));
+    if (i1 - i0 < 2) continue;
+    const run = F.slice(i0, i1 + 1);
+    bandStrip(walls, run, sd * inner, sd * outer, -0.05, PARAPET, { side: face, top: STONE.dark });
+    bandStrip(tops, run, sd * (inner - 0.08), sd * (outer + 0.1), PARAPET, PARAPET + 0.16, STONE.coping);
+    bandStrip(tops, run, sd * (spec.half - 0.1), sd * inner, -0.3, 0.08, STONE.dark);
+    // Past the parapet's ends (another road there): a verge slab out to the wall face closes the deck.
+    if (i0 > 0) bandStrip(tops, F.slice(0, i0 + 1), sd * (spec.half - 0.1), sd * outer, -0.05, -0.02, STONE.dark);
+    if (i1 < F.length - 1) bandStrip(tops, F.slice(i1), sd * (spec.half - 0.1), sd * outer, -0.05, -0.02, STONE.dark);
+    for (const [f, dir] of [
+      [F[i0], 1],
+      [F[i1], -1],
+    ] as const) {
+      const lo = Math.min(bed(f), H(f.x, f.z) - 0.5);
+      const top = f.y + PARAPET + 0.16 + 0.32;
+      endPier(walls, tops, f, dir, (sd * (inner + outer)) / 2, (outer - inner) / 2 + 0.15, 0.45, lo, top, face, STONE.coping);
+    }
   }
   b.stone(walls.geometry(), 1);
   b.stone(tops.geometry(), 2);
@@ -213,28 +243,18 @@ export function* stoneBridgeSteps(ctx: SiteContext, spec: StoneBridgeSpec): KitS
     if (k % 8 === 0) yield;
   }
 
-  // Lamps on the parapets, alternate sides every ~55 m; a few gulls perched on the coping.
+  // Lamps on the parapets, alternate sides every ~55 m.
   for (let s = 20, n = 0; s < len - 10; s += 55, n += 1) {
     const f = frameAt(s);
     const sd = n % 2 ? 1 : -1;
     const x = f.x + f.rx * sd * (inner + 0.27);
     const z = f.z + f.rz * sd * (inner + 0.27);
-    const y = f.y + PARAPET + 0.25;
+    const y = f.y + PARAPET + 0.16;
     near.vc(pcyl(0.09, 0.13, 3.4, "#2b3238", x, y, z, 6));
     near.vc(pcyl(0.24, 0.16, 0.18, "#2b3238", x, y + 3.4, z, 6));
     near.glow(pball(0.22, "#fff1c4", x, y + 3.75, z, 1.3, 6));
     near.vc(pcyl(0.02, 0.3, 0.3, "#2b3238", x, y + 4.0, z, 6));
   }
-  for (let k = 0; k < 6; k += 1) {
-    const s = sA + (sB - sA) * hash01(k, len);
-    const f = frameAt(s);
-    const sd = hash01(k, 3) > 0.5 ? 1 : -1;
-    const x = f.x + f.rx * sd * (outer - 0.2) + f.tx * k * 0.4;
-    const z = f.z + f.rz * sd * (outer - 0.2) + f.tz * k * 0.4;
-    near.vc(pball(0.16, "#fbfbf7", x, f.y + PARAPET + 0.42, z, 0.8, 6));
-    near.vc(pball(0.08, "#fbfbf7", x + f.tx * 0.14, f.y + PARAPET + 0.58, z + f.tz * 0.14, 1, 5));
-  }
-
   yield* b.buildSteps(root);
   const detail = new THREE.Group();
   detail.name = "detail";
@@ -297,6 +317,12 @@ export function* woodBridgeSteps(ctx: SiteContext, spec: WoodBridgeSpec): KitSte
     const r1 = at(f1, slab, f1.y - depth);
     deck.quad(l0, l1, r1, r0, T.brace);
   }
+  // Slab ends (the abutment faces at both ends of the deck).
+  for (const [f, dir] of [
+    [F[0], -1],
+    [F[F.length - 1], 1],
+  ] as const)
+    quadFacing(deck, at(f, -slab, f.y - depth), at(f, slab, f.y - depth), at(f, slab, f.y + 0.02), at(f, -slab, f.y + 0.02), { x: f.tx * dir, y: 0, z: f.tz * dir }, T.beam);
   b.vc(deck.geometry());
   yield;
 

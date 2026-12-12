@@ -5,6 +5,7 @@ import { FEATURE_ROADS, PIER, STRAND_GANTRIES } from "../../../world/roads/featu
 import { CLIFFS, getLake, GORGE, gorgeRidge, lighthouseSpot, sdLine } from "../../../world/terrain/features";
 import type { MainlandKitFactory } from "../../mainlandKits";
 import { villageSteps } from "../plateau/village";
+import { expectWalkable } from "../../walkable";
 import { chalkFaceSteps, coveSteps, headLightSteps } from "./cliffs";
 import { bounds, edgeFrames, edgeLength, edgeOf, nearestS, type Frame } from "./common";
 import { damSteps } from "./dam";
@@ -134,6 +135,7 @@ export function featureKitFactories(world: World): MainlandKitFactory[] {
     const at = nearestS(world, COAST_ROAD, cx, sdLine(cx, 60));
     const roadPath = edgeFrames(world, COAST_ROAD, at.s - 300, at.s + 300, 3).map((f) => ({ x: f.x, y: f.y, z: f.z }));
     const centre = { x: cx, z: sdLine(cx, 80) };
+    expectWalkable({ id: "village:Chalkhaven", x0: centre.x - 240, x1: centre.x + 240, z0: centre.z - 240, z1: centre.z + 240 });
     out.push({
       id: "feature:cove-village",
       at: centre,

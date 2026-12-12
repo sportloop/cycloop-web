@@ -6,6 +6,7 @@ import type { PropDefinition } from "../../props/types";
 import type { KitBuild, PathXZ } from "../types";
 import { mergeSteps } from "../castle/common";
 import { runSteps, type KitSteps } from "../steps";
+export { Pacer } from "../steps";
 
 /**
  * Shared plumbing for the plateau kit: path sampling, a per-material merge
@@ -206,16 +207,6 @@ export function* boundingSphereSteps(geo: THREE.BufferGeometry, per = 120_000): 
  * Time-sliced build helper: `yield* pace.tick()` inside a kit's loops yields
  * once ~`ms` of work has gone by since the last resume (KitSteps builds).
  */
-export class Pacer {
-  private t = performance.now();
-  constructor(private ms = 1) {}
-  *tick(): KitSteps<void> {
-    if (performance.now() - this.t < this.ms) return;
-    yield;
-    this.t = performance.now();
-  }
-}
-
 export class Sink {
   private parts = new Map<THREE.Material, THREE.BufferGeometry[]>();
   private order: THREE.Material[] = [];

@@ -6,7 +6,9 @@ import type { World } from "../../world/island";
 import type { FrameContext, WorldSystem } from "../systems";
 import { createFanFlagTexture } from "../textures";
 import { toonMaterial, toonVertexColors } from "../toon";
+import { bridgeDeckAt } from "../../world/bridgeDeck";
 import { hype } from "./shared";
+import { walkableOf } from "../walkable";
 import type { EventLayout } from "./layout";
 import { BODY, Bottom, Hair, Hat, Item, PART, PART_COUNT, PersonBuilder, SLOT, Top, buildPerson, posePerson, restPose, styleHas, type ArmPose, type PersonPose } from "./person";
 import { mat } from "../rider/body";
@@ -399,6 +401,7 @@ type Fan = {
 };
 
 const s: RouteSample = { x: 0, y: 0, z: 0, tx: 0, tz: 1, grade: 0 };
+const probe: RouteSample = { x: 0, y: 0, z: 0, tx: 0, tz: 1, grade: 0 };
 /** Max ground acceleration (m/s²): starts and stops ramp instead of snapping. */
 const ACCEL = 5;
 
@@ -430,13 +433,16 @@ export function createSuperfanSystem(world: World, layout: EventLayout): WorldSy
   root.userData.fans = fans; // debug handle (dev page)
   for (const f of fans) root.add(f.fan.root);
 
+  const walk = walkableOf(world);
   const place = (f: Fan, dt: number) => {
     route.sample(f.d, s);
     const lat = f.lat * f.side;
     const x = s.x - s.tz * lat;
     const z = s.z + s.tx * lat;
     const onRoad = Math.abs(lat) < route.halfWidthAt(f.d) + 0.3;
-    const y = onRoad ? s.y + 0.06 : Math.max(world.heightAt(x, z), s.y - 0.4);
+    // Beside a bridge deck: on its footway (not the water below).
+    const deck = onRoad ? null : bridgeDeckAt(world, route.id, f.d);
+    const y = onRoad ? s.y + 0.06 : deck ? s.y + (deck.footway?.top ?? 0.06) : walk.floorAt(x, z, 0.2);
     const r = f.fan.root;
     // Ease the height too (kerb / verge steps).
     r.position.set(x, dt > 0 ? r.position.y + (y - r.position.y) * damp(12, dt) : y, z);
@@ -468,9 +474,21 @@ export function createSuperfanSystem(world: World, layout: EventLayout): WorldSy
         const visible = (p.x - cam.x) ** 2 + (p.z - cam.z) ** 2 < 260 * 260;
         f.fan.root.visible = visible;
         if (!visible && f.mode === "idle") continue;
-        // Only react to a rider riding this layout's route (its direction).
-        const focus = ctx.focus && ctx.focus.state.routeId === route.id ? ctx.focus : null;
-        const fd = focus ? wrap(routePos(focus.state), L) : -1e9;
+        // React to the followed rider riding past here this way, on whichever route (the
+        // same road on another route maps onto this one; the other direction doesn't count).
+        let focus: FrameContext["focus"] = null;
+        let fd = -1e9;
+        if (ctx.focus) {
+          const st = ctx.focus.state;
+          const at = st.routeId === route.id ? wrap(routePos(st), L) : world.project(st.routeId, routePos(st), route.id, f.home);
+          if (at !== null) {
+            route.sample(at, probe);
+            if (Math.sin(ctx.focus.heading) * probe.tx + Math.cos(ctx.focus.heading) * probe.tz > 0.3) {
+              focus = ctx.focus;
+              fd = at;
+            }
+          }
+        }
         const rel = focus ? loopDelta(f.home, fd, L) : -1e9;
         f.cooldown = Math.max(0, f.cooldown - dt);
         f.timer += dt;

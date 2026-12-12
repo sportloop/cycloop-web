@@ -2,7 +2,8 @@ import * as THREE from "three";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import { RoundedBoxGeometry } from "three/examples/jsm/geometries/RoundedBoxGeometry.js";
 import { addShaderPatch, glowMaterial, toonVertexColors } from "../toon";
-import { at, mergeParts, paint, paintBy, prep, type Geo } from "./countryside-geo";
+import { at, mergeParts, paint, paintBy, prep, rangesOf, type Geo } from "./countryside-geo";
+import { resolveFlush } from "../mainland/flush";
 
 /**
  * Shared prop kit: palette, bevelled primitives, vertex-paint helpers and the
@@ -285,6 +286,7 @@ export function mergeCloth(parts: Geo[]): Geo {
   });
   const merged = mergeGeometries(clean, false);
   if (!merged) throw new Error("mergeCloth: incompatible geometries");
+  resolveFlush(merged, rangesOf(clean));
   merged.computeBoundingSphere();
   return merged;
 }

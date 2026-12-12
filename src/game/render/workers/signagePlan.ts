@@ -1,4 +1,5 @@
 import { MAINLAND_ROADS as MR } from "../../world/mainlandRoads";
+import { nearTunnelPortal } from "../../world/tunnels";
 import { CITY, STRAND, TOWN } from "../../world/mainlandLayout";
 import { getRailway } from "../../world/mainland";
 import { getMainlandSites, type MainlandSites } from "../../world/mainlandSites";
@@ -27,6 +28,44 @@ export function* mainlandSignagePlanSteps(world: World, sites: MainlandSites = g
   return plan;
 }
 
+/** No sign within this far (m, along the road) of a bridge deck's end: approaches are banks, beaches or abutments, not verge. */
+export const BRIDGE_END_CLEAR = 25;
+
+/**
+ * Whether (x, z) is beside a bridge deck or its approach: within
+ * `BRIDGE_END_CLEAR` m (along the road) of either end of any edge's `bridges`
+ * span, and within the road's half width + 8 m of its centreline.
+ */
+export function bridgeApproaches(world: World): (x: number, z: number) => boolean {
+  const cell = 16;
+  const pts = new Map<string, number[]>();
+  for (const e of world.roads.edges) {
+    if (e.hidden || !e.bridges.length) continue;
+    const L = e.line;
+    const r = e.style.half + 8;
+    for (const [a, b] of e.bridges) {
+      const i0 = Math.max(0, Math.floor((a - BRIDGE_END_CLEAR) / L.step));
+      const i1 = Math.min(L.count - 1, Math.ceil((b + BRIDGE_END_CLEAR) / L.step));
+      for (let i = i0; i <= i1; i += 1) {
+        const k = `${Math.floor(L.xs[i] / cell)},${Math.floor(L.zs[i] / cell)}`;
+        const l = pts.get(k);
+        if (l) l.push(L.xs[i], L.zs[i], r);
+        else pts.set(k, [L.xs[i], L.zs[i], r]);
+      }
+    }
+  }
+  return (x, z) => {
+    const cx = Math.floor(x / cell);
+    const cz = Math.floor(z / cell);
+    for (let i = -1; i <= 1; i += 1)
+      for (let j = -1; j <= 1; j += 1) {
+        const l = pts.get(`${cx + i},${cz + j}`);
+        if (l) for (let n = 0; n < l.length; n += 3) if (Math.hypot(l[n] - x, l[n + 1] - z) < l[n + 2]) return true;
+      }
+    return false;
+  };
+}
+
 /** Half width (m) of each kind of sign, for clearance. */
 const SIGN_HALF: Record<string, number> = { direction: 1.5, km: 0.4, "place-entry": 1.1, "place-exit": 1.1, warning: 0.6, chevron: 0.7 };
 
@@ -34,8 +73,9 @@ const SIGN_HALF: Record<string, number> = { direction: 1.5, km: 0.4, "place-entr
  * Check every planned sign against the world it lands in — the planner only
  * knows the road it serves. A sign may not stand on any road, on the
  * railway, where the ground is far off the road's level (cuttings, banks,
- * bridges), half inside a slope, or on top of another sign. It's moved a few
- * metres to the nearest good spot, or dropped.
+ * bridges), within `BRIDGE_END_CLEAR` of a bridge deck's end, half inside a
+ * slope, or on top of another sign. It's moved a few metres to the nearest
+ * good spot, or dropped.
  */
 function* settleSigns(world: World, items: SignItem[]): SignSteps<SignItem[]> {
   const R = getRailway();
@@ -54,6 +94,7 @@ function* settleSigns(world: World, items: SignItem[]): SignSteps<SignItem[]> {
       for (let j = -1; j <= 1; j += 1) for (const [rx, rz] of rails.get(`${cx + i},${cz + j}`) ?? []) if (Math.hypot(rx - x, rz - z) < 5 + R.step / 2) return true;
     return false;
   };
+  const nearBridge = bridgeApproaches(world);
   const placed: { x: number; z: number; r: number }[] = [];
   const good = (it: SignItem, x: number, z: number) => {
     const w = SIGN_HALF[it.kind] ?? 1;
@@ -69,6 +110,10 @@ function* settleSigns(world: World, items: SignItem[]): SignSteps<SignItem[]> {
     // Ashcrown's hairpins are paved wider on the inside (mainland/ashcrown/road.ts).
     if (onHairpinApron(x, z, world.traffic.edgeDistance(x, z, 6), it.kind === "chevron" ? 0 : 16)) return false;
     if (nearRail(x, z)) return false;
+    // Not on a deck or its approach (half on a beach / abutment, world/bridgeDeck.ts).
+    if (nearBridge(x, z)) return false;
+    // Clear of tunnel portals' cut faces and masonry (render/mainland/ashcrown/structures.ts).
+    if (nearTunnelPortal(world, x, z, 20)) return false;
     const g = world.heightAt(x, z);
     if (g < 0.4 || Math.abs(g - it.y) > 1.4) return false;
     for (const o of [-w, w]) if (Math.abs(world.heightAt(x + ux * o, z + uz * o) - g) > 0.6) return false;
@@ -87,9 +132,10 @@ function* settleSigns(world: World, items: SignItem[]): SignSteps<SignItem[]> {
     // Outwards from the road (the rider's right is the sign's local +X).
     const ox = Math.cos(it.heading) * it.side;
     const oz = -Math.sin(it.heading) * it.side;
+    // The velodrome is a race track, not a road: no road signs on it.
+    if (it.edge.startsWith("velodrome-track")) continue;
     // One warning at a time, gradient boards well apart, and none on the velodrome.
     if (it.kind === "warning") {
-      if (it.edge.startsWith("velodrome-track")) continue;
       const crowded = out.some((o) => {
         if (o.kind !== "warning") return false;
         const d = Math.hypot(o.x - it.x, o.z - it.z);

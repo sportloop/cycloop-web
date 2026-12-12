@@ -4,12 +4,12 @@ import { REGIONS, inBounds, regionAt } from "../world/regions";
 import type { KitLamp } from "./mainland/castle";
 import { isSteps, type KitSteps } from "./mainland/steps";
 import type { KitBuild, SiteContext } from "./mainland/types";
-import { kitLamps, mainlandKitFactories, mainlandRouteFurniture, type MainlandKitFactory } from "./mainlandKits";
+import { kitLamps, mainlandKitFactories, type MainlandKitFactory } from "./mainlandKits";
 import { applyNightLight } from "./night/lightField";
 import type { SystemFactory, WorldSystem } from "./systems";
 import { TREE_SHAPE } from "./flora";
 import { mainlandScatterOf } from "./workers/tasks";
-import { roadDistanceOf } from "./roadClearance";
+import { roadDistanceOf, roadSurfaceOf } from "./roadClearance";
 import { prepareForDisplay, workQueueOf } from "./workQueue";
 
 /**
@@ -43,7 +43,7 @@ export type { MainlandKitFactory };
 export const KIT_LAMPS = "kitLamps";
 export type KitLampRegistry = { version: number; lamps: KitLamp[] };
 
-export const createMainlandSystem: SystemFactory = ({ world, scene, routeId }) => {
+export const createMainlandSystem: SystemFactory = ({ world, scene }) => {
   const group = new THREE.Group();
   group.name = "mainland-scene";
   const mainland = REGIONS.find((r) => r.id === "mainland")!;
@@ -57,31 +57,12 @@ export const createMainlandSystem: SystemFactory = ({ world, scene, routeId }) =
   // height can be metres off it on steep slopes, which left rocks and trees hanging in the air.
   const ground = mainlandScatterOf(world, TREE_SHAPE).surface;
   const roadDistance = roadDistanceOf(world);
-  const ctx = (): SiteContext => ({ heightAt: ground, roadDistance, seed: 9000 + seed++ });
+  const roadSurface = roadSurfaceOf(world);
+  const ctx = (): SiteContext => ({ heightAt: ground, roadDistance, roadSurface, seed: 9000 + seed++ });
   const registry: KitLampRegistry = { version: 0, lamps: [] };
   scene.userData[KIT_LAMPS] = registry;
 
-  // Race furniture (countdown boards, banners) for the followed rider's route's mainland segments.
-  let furnitureRoute: string | null = null;
-  let furniture: KitBuild | null = null;
-  const setRoute = (id: string | undefined) => {
-    if (!id || id === furnitureRoute) return;
-    furnitureRoute = id;
-    if (furniture) {
-      group.remove(furniture.object);
-      furniture.dispose();
-      furniture = null;
-    }
-    try {
-      furniture = mainlandRouteFurniture(world, id, ctx());
-      if (furniture) {
-        prepare(furniture);
-        group.add(furniture.object);
-      }
-    } catch (err) {
-      console.error(`mainland route furniture ${id} failed`, err);
-    }
-  };
+  // Race furniture (countdown boards, banners) is world props: per-segment kits (mainlandKits.ts `segmentFurnitureKits`).
 
   /** Distance from the camera to a kit's extent (0 for whole-mainland kits). */
   const distTo = (f: MainlandKitFactory, p: THREE.Vector3) =>
@@ -149,7 +130,6 @@ export const createMainlandSystem: SystemFactory = ({ world, scene, routeId }) =
         const t0 = performance.now();
         pending = mainlandKitFactories(world);
         stats.factoriesMs = performance.now() - t0;
-        setRoute(frame.focus?.state.routeId ?? routeId);
         // Each kit is a job in the renderer's work queue: most urgent first
         // (route-aware) once the rider / camera is within its draw distance + PREBUILD.
         for (const f of pending) {
@@ -212,7 +192,7 @@ export const createMainlandSystem: SystemFactory = ({ world, scene, routeId }) =
               },
             });
         }
-      } else setRoute(frame.focus?.state.routeId);
+      }
       if (!queue && fallback.length) {
         // No work queue (dev pages): one kit per frame, the nearest one that's due.
         let best = -1;
@@ -245,14 +225,9 @@ export const createMainlandSystem: SystemFactory = ({ world, scene, routeId }) =
         for (const o of b.replaced) o.visible = !on;
         if (on) b.kit.update?.(frame.time, p);
       }
-      if (furniture) {
-        furniture.object.visible = !onIsland;
-        if (!onIsland) furniture.update?.(frame.time, p);
-      }
     },
     dispose() {
       for (const b of builds) b.kit.dispose();
-      furniture?.dispose();
     },
   };
   return system;

@@ -2,9 +2,10 @@ import * as THREE from "three";
 import { pbox, pcyl, bakedGlowMaterial } from "../../props/kit";
 import { paint } from "../../props/countryside-geo";
 import { cypressGeometry } from "../../props/vegetation";
-import { floraMaterial } from "../../flora";
+import { addKitTrees, floraMaterial } from "../../flora";
 import { bakeSway, windDepthMaterial } from "../../flora/wind";
 import type { KitBuild, PathXZ, SiteContext } from "../types";
+import { registerBuilding } from "../standalone";
 import { barrelStack, block, door, gableRoof, hipRoof, parasolTable, parts, pyramidRoof, transformAll, windows } from "./buildings";
 import { cumulative, distToPath, finish, masonry, masonryMaterial, mergeVC, rngFor, samplePath, type XZ } from "./common";
 
@@ -130,6 +131,7 @@ export function buildWinery(ctx: SiteContext, spec: WinerySpec): KitBuild {
   const HW = 22;
   const HD = 11;
   const HH = 7.4;
+  registerBuilding({ name: "winery main house", ...toWorld(HX, HZ), w: HW, d: HD, yaw: heading, floor: base });
   block(p, HW, HH, HD, HX, 0, HZ, STUCCO);
   block(p, HW + 0.3, 0.9, HD + 0.3, HX, 0, HZ, STONE, 1); // stone base course
   block(p, HW + 0.2, 0.22, HD + 0.2, HX, 3.6, HZ, "#efe6d2"); // string course
@@ -275,6 +277,7 @@ export function buildWinery(ctx: SiteContext, spec: WinerySpec): KitBuild {
     return behind || !plinth(t.x, t.z);
   });
   if (trees.length) {
+    addKitTrees("winery", trees.map((t) => ({ x: t.x, z: t.z, r: 1.25 * t.s })));
     const cg = bakeSway(cypressGeometry(), 1, 9.2, 0.35);
     const im = new THREE.InstancedMesh(cg, floraMaterial("tree"), trees.length);
     trees.forEach((t, i) => {

@@ -5,7 +5,8 @@ import { Mesher, rgb, shade, type Col, type V } from "./mesher";
  * Port Cadence city buildings — 3–6 storey apartment blocks with shops and
  * cafés at street level, in three looks: Haussmann stone with mansard roofs
  * and iron balconies, Riviera pastels with shutters and low tiled roofs, and
- * modern white blocks with ribbon windows and flat roofs. Every building is
+ * modern white blocks with ribbon windows and flat roofs — plus the business
+ * district's glass towers (curtain walls, a set-back crown, big screens). Every building is
  * written straight into a `Mesher` in local space (front = +Z, ground floor
  * at y 0, centred on the footprint), twice: a near model (window quads,
  * shopfronts, awnings, cornices, dormers) and a cheap far impostor (the box,
@@ -13,7 +14,7 @@ import { Mesher, rgb, shade, type Col, type V } from "./mesher";
  * records for the night overlay (castle/windows.ts).
  */
 
-export type BuildingStyle = "haussmann" | "riviera" | "modern";
+export type BuildingStyle = "haussmann" | "riviera" | "modern" | "tower";
 
 export type BuildingSpec = {
   w: number;
@@ -32,6 +33,8 @@ export type BuildingSpec = {
   /** How far below 0 the plinth goes (sloping ground). */
   foundation: number;
   seed: number;
+  /** A big screen on the front (towers along the course). */
+  screen?: boolean;
 };
 
 export const GF_H = 4.4;
@@ -42,6 +45,9 @@ export const bodyHeight = (s: Pick<BuildingSpec, "floors">) => GF_H + (s.floors 
 const HAUSS_WALLS = ["#efe3c9", "#ebdcbe", "#f3e9d6", "#e6d5b5", "#efe0c4"];
 const RIVIERA_WALLS = ["#eab673", "#ef9f84", "#f3d48b", "#f2bcb0", "#de9363", "#d3e2c0", "#f6dcae", "#e9c49a", "#c9dce6", "#f0c48a"];
 const MODERN_WALLS = ["#eef0f1", "#dfe3e6", "#f4efe6", "#d6dde3"];
+/** Tower glass (the wall colour) and its spandrel / frame tones. */
+const TOWER_GLASS = ["#5f8fa8", "#4f7894", "#7aa3b5", "#6d8796", "#3f6a83", "#86a9b0", "#5b7f8a"];
+const TOWER_FRAME = ["#e4e8ec", "#c9d0d6", "#2f3a44", "#d9d2c4", "#9aa5ae"];
 const SHUTTERS = ["#2f6f9f", "#3b8f6a", "#2a5b8a", "#5aa0b8", "#6b8f3a", "#8a3b3b", "#2d7f7a"];
 const SIGNS = ["#2f5a4f", "#e2483d", "#26406e", "#7a4b2a", "#d08a2f", "#2aa69a", "#f27ba6", "#3b8f6a", "#1f2a44", "#8b2f4b"];
 const AWNINGS: [string, string][] = [
@@ -60,14 +66,14 @@ const IRON = "#24272d";
 const pick = <T>(rng: () => number, a: readonly T[]) => a[Math.floor(rng() * a.length) % a.length];
 
 export function buildingSpec(rng: () => number, w: number, d: number, floors: number, style: BuildingStyle, shops: boolean): BuildingSpec {
-  const walls = style === "haussmann" ? HAUSS_WALLS : style === "riviera" ? RIVIERA_WALLS : MODERN_WALLS;
+  const walls = style === "haussmann" ? HAUSS_WALLS : style === "riviera" ? RIVIERA_WALLS : style === "tower" ? TOWER_GLASS : MODERN_WALLS;
   return {
     w,
     d,
     floors,
     style,
     wall: pick(rng, walls),
-    trim: style === "riviera" ? pick(rng, ["#fbf6ec", "#f4ead8", "#efe2cc"]) : style === "haussmann" ? "#f7efe0" : "#c9d0d6",
+    trim: style === "riviera" ? pick(rng, ["#fbf6ec", "#f4ead8", "#efe2cc"]) : style === "haussmann" ? "#f7efe0" : style === "tower" ? pick(rng, TOWER_FRAME) : "#c9d0d6",
     roof: style === "haussmann" ? pick(rng, ["#6f7c8c", "#7d8898", "#66717f"]) : style === "riviera" ? pick(rng, ["#c4553b", "#cf6a43", "#b9472f", "#d27b4a"]) : "#8d939a",
     accent: style === "riviera" ? pick(rng, SHUTTERS) : style === "haussmann" ? IRON : pick(rng, ["#3d6fa8", "#2f8f8a", "#d9673c", "#4a5a6b"]),
     shops,
@@ -338,8 +344,89 @@ function body(m: Mesher, s: BuildingSpec, far: boolean) {
   }
 }
 
-/** Near model: local geometry is appended to `m`; lit windows to `lit`. */
-export function buildingNear(m: Mesher, s: BuildingSpec, rng: () => number, lit: LocalLit[]) {
+/** Big screen on a tower's front: local quad corners (bottom-left, bottom-right, top-right, top-left) + which panel. */
+export type ScreenQuad = { q: [V, V, V, V]; panel: number };
+
+/** Tower: glass curtain wall with a spandrel per floor and mullions, a set-back crown, lobby + canopy. */
+function tower(m: Mesher, s: BuildingSpec, rng: () => number, lit: LocalLit[] | null, screens: ScreenQuad[] | null) {
+  const H = bodyHeight(s);
+  const hw = s.w / 2;
+  const hd = s.d / 2;
+  const far = !lit;
+  const frame = s.trim;
+  const glass = s.wall;
+  // Plinth + body (the crown sets back above `top`).
+  const crownFloors = s.floors >= 14 ? 2 : 0;
+  const top = H - crownFloors * FLOOR_H;
+  m.box(-hw, hw, -s.foundation, 0.3, -hd, hd, shade(frame, 0.7), 0b110011);
+  m.box(-hw, hw, 0.3, top, -hd, hd, glass, 0b110011);
+  const F = faces(s);
+  for (const f of [F.front, F.back, F.left, F.right]) {
+    // Spandrel band per floor (every other floor on the impostor).
+    for (let fl = 1; fl < s.floors - crownFloors; fl += far ? 2 : 1) {
+      const y = GF_H + (fl - 1) * FLOOR_H;
+      fq(m, f, 0, f.L, y - 0.35, y + 0.35, 0.03, frame);
+    }
+    if (far) continue;
+    // Mullions (full height) every ~3 m.
+    const n = Math.max(2, Math.round(f.L / 3));
+    for (let k = 1; k < n; k++) {
+      const u = (f.L * k) / n;
+      fq(m, f, u - 0.09, u + 0.09, GF_H, top, 0.05, frame);
+    }
+    // Corner fins.
+    fq(m, f, 0, 0.35, 0.3, top, 0.06, frame);
+    fq(m, f, f.L - 0.35, f.L, 0.3, top, 0.06, frame);
+    // Lobby: tall dark glass + a canopy (front only).
+    if (f === F.front) {
+      fq(m, f, 1, f.L - 1, 0.3, GF_H - 0.4, 0.04, GLASS);
+      fbox(m, f, f.L / 2 - 4, f.L / 2 + 4, GF_H - 0.6, GF_H - 0.3, 0, 3.2, frame);
+      litAt(f, f.L / 2, 2.2, Math.min(8, f.L - 2), 3.4, "shop", lit!);
+    }
+    // Lit office floors (a strip per floor, ~60 % lit).
+    for (let fl = 1; fl < s.floors - crownFloors; fl++) {
+      if (rng() < 0.4) continue;
+      const y = GF_H + (fl - 1) * FLOOR_H;
+      const a = rng() * 0.4;
+      const b = 0.6 + rng() * 0.4;
+      litAt(f, f.L * ((a + b) / 2), y + 1.55, f.L * (b - a) - 0.4, 2.3, "window", lit!);
+    }
+  }
+  // Crown: set back 2 m, a frame band, then the roof plant and a mast.
+  let roofY = top;
+  if (crownFloors) {
+    const i = Math.min(2.2, hw * 0.25, hd * 0.25);
+    m.box(-hw + i, hw - i, top, H, -hd + i, hd - i, shade(glass, 1.08), 0b110011);
+    // Proud of the curtain wall (it laps the body's top 10 cm: flush, they'd z-fight).
+    m.box(-hw - 0.04, hw + 0.04, top - 0.1, top + 0.35, -hd - 0.04, hd + 0.04, frame, 0b110111);
+    roofY = H;
+    m.box(-hw + i, hw - i, H, H + 1.2, -hd + i, hd - i, frame, 0b110011);
+    m.quad([-hw + i + 0.2, H + 0.3, hd - i - 0.2], [hw - i - 0.2, H + 0.3, hd - i - 0.2], [hw - i - 0.2, H + 0.3, -hd + i + 0.2], [-hw + i + 0.2, H + 0.3, -hd + i + 0.2], "#8d939a");
+  } else {
+    m.box(-hw, hw, top, top + 1.0, -hd, hd, frame, 0b110011);
+    m.quad([-hw + 0.3, top + 0.3, hd - 0.3], [hw - 0.3, top + 0.3, hd - 0.3], [hw - 0.3, top + 0.3, -hd + 0.3], [-hw + 0.3, top + 0.3, -hd + 0.3], "#8d939a");
+  }
+  if (!far) {
+    m.cbox(hw * 0.25, roofY, -hd * 0.2, Math.min(8, s.w * 0.35), 3.2, Math.min(7, s.d * 0.35), "#b8bec4");
+    if (s.floors >= 18) m.prism(-hw * 0.3, roofY, hd * 0.2, 0.25, 14, 5, "#d9dde2", true, 0.06);
+  }
+  // Big screen on the front, a few floors up (framed; the panel itself is drawn by the caller).
+  if (s.screen) {
+    const f = F.front;
+    const sw = Math.min(f.L - 4, 18);
+    const sh = sw * 0.5625;
+    const u0 = (f.L - sw) / 2;
+    const y0 = GF_H + 3;
+    fbox(m, f, u0 - 0.4, u0 + sw + 0.4, y0 - 0.4, y0 + sh + 0.4, 0.05, 0.45, "#1d1f24");
+    const p = (u: number, y: number): V => [f.o[0] + f.r[0] * u + f.n[0] * 0.5, y, f.o[2] + f.r[2] * u + f.n[2] * 0.5];
+    const panel = s.seed % 4;
+    screens?.push({ q: [p(u0, y0), p(u0 + sw, y0), p(u0 + sw, y0 + sh), p(u0, y0 + sh)], panel });
+  }
+}
+
+/** Near model: local geometry is appended to `m`; lit windows to `lit`; big screens to `screens`. */
+export function buildingNear(m: Mesher, s: BuildingSpec, rng: () => number, lit: LocalLit[], screens: ScreenQuad[] | null = null) {
+  if (s.style === "tower") return tower(m, s, rng, lit, screens);
   body(m, s, false);
   const F = faces(s);
   groundFloor(m, s, F.front, lit, rng, () => {});
@@ -353,6 +440,7 @@ export function buildingNear(m: Mesher, s: BuildingSpec, rng: () => number, lit:
 
 /** Far impostor. */
 export function buildingFar(m: Mesher, s: BuildingSpec, rng: () => number) {
+  if (s.style === "tower") return tower(m, s, rng, null, null);
   body(m, s, true);
   roof(m, s, [], rng, true);
 }

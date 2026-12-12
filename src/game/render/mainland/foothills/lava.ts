@@ -275,6 +275,26 @@ export function* lavaFieldSteps(ctx: SiteContext, spec: LavaFieldSpec): KitSteps
     g.setAttribute("color", new THREE.BufferAttribute(col, 3));
     return g;
   };
+  /**
+   * The drawn crust's height at (x, z) (the triangle it falls in, same split
+   * as the soup above). Placing at the nearest grid point's height left
+   * boulders and shrubs up to ~2.5 m in the air on the swells (dev/propAudit.ts).
+   */
+  const crustAt = (x: number, z: number) => {
+    const gx = (x - X(0)) / cell;
+    const gz = (z - Z(0)) / cell;
+    const i = Math.min(nx - 2, Math.max(0, Math.floor(gx)));
+    const j = Math.min(nz - 2, Math.max(0, Math.floor(gz)));
+    const fx = gx - i;
+    const fz = gz - j;
+    const k = j * nx + i;
+    const y00 = Y[k];
+    const y10 = Y[k + 1];
+    const y01 = Y[k + nx];
+    const y11 = Y[k + nx + 1];
+    if ((i + j) % 2) return fx + fz <= 1 ? y00 + (y10 - y00) * fx + (y01 - y00) * fz : y11 + (y01 - y11) * (1 - fx) + (y10 - y11) * (1 - fz);
+    return fz >= fx ? y00 + (y11 - y01) * fx + (y01 - y00) * fz : y00 + (y10 - y00) * fx + (y11 - y10) * fz;
+  };
   const place = function* (count: number, fn: (x: number, z: number, y: number, k: number) => void, minD: number): KitSteps<void> {
     let placed = 0;
     for (let t = 0; t < count * 8 && placed < count; t++) {
@@ -286,7 +306,7 @@ export function* lavaFieldSteps(ctx: SiteContext, spec: LavaFieldSpec): KitSteps
       if (i < 0 || j < 0 || i >= nx || j >= nz) continue;
       const d = D[j * nx + i];
       if (d < minD) continue;
-      fn(x, z, Y[j * nx + i], placed);
+      fn(x, z, crustAt(x, z), placed);
       placed++;
     }
   }
@@ -307,7 +327,8 @@ export function* lavaFieldSteps(ctx: SiteContext, spec: LavaFieldSpec): KitSteps
     Math.max(2, Math.round(nB / 40)),
     (x, z, y) => {
       const h = 4 + rng() * 5;
-      const g = new THREE.ConeGeometry(1.4 + rng(), h, 6, 3).toNonIndexed();
+      const r = 1.4 + rng();
+      const g = new THREE.ConeGeometry(r, h, 6, 3).toNonIndexed();
       const p = g.attributes.position;
       for (let i = 0; i < p.count; i++) {
         const k = 1 + (vnoise(p.getX(i) * 2 + 9, p.getY(i) * 1.7, seed) - 0.5) * 0.6;
@@ -317,7 +338,16 @@ export function* lavaFieldSteps(ctx: SiteContext, spec: LavaFieldSpec): KitSteps
       g.computeVertexNormals();
       g.rotateZ((rng() - 0.5) * 0.25);
       tintRock(g, -h / 2, h / 2);
-      parts.push(g.translate(x, y + h / 2 - 0.6, z));
+      // Rooted in the terrain, not just the crust: the crust swells up to ~2.5 m over the ground,
+      // and a pinnacle based in it would leave its base ring in the air between them (dev/propAudit.ts).
+      let lo = y - 1.4;
+      for (let q = 0; q < 8; q++) lo = Math.min(lo, ctx.heightAt(x + Math.cos(q * 0.785) * r * 1.3, z + Math.sin(q * 0.785) * r * 1.3) - 0.3);
+      // Not on ground falling away more than that under it (it would be half buried uphill).
+      if (y - 1.4 - lo > 1.2) {
+        g.dispose();
+        return;
+      }
+      parts.push(g.translate(x, lo + h / 2, z));
     },
     14
   );

@@ -1,14 +1,17 @@
 import type { Route } from "../../core/route";
 import type { SegmentDefinition } from "../../core/segments";
 import { MAINLAND_JUNCTIONS as MJ, MAINLAND_ROADS as MR } from "../mainlandRoads";
-import { CADENCE_JUNCTIONS as J, CADENCE_ROADS as CR, velodromeLine } from "../roads/cadence";
+import { CRIT_COURSE } from "../cadenceLayout";
+import { CADENCE_JUNCTIONS as J, CADENCE_ROADS as CR, CRIT_BRICK, velodromeLine } from "../roads/cadence";
 import type { RoadNetwork } from "../roadNetwork";
 import { along, mirrorLegs, pickClimb, pickSprint, round, type BuiltLeg, type RouteDefinition, type RouteLeg } from "../routes";
 
 /**
  * Port Cadence routes (registered in world/routes.ts):
- *  - Port Cadence Crit: laps of the downtown street circuit (12 tight
- *    corners, the cobbled east street), both ways round.
+ *  - Port Cadence Crit: laps of the city circuit (world/cadenceLayout.ts):
+ *    the harbour quay finish, the lighthouse hairpin, the market arcade, the
+ *    Cathedral's brick climb (the prime), the square, the canal descent and
+ *    chicane, the business rollers and the flag turn — both ways round.
  *  - Harbour Hill: up the switchbacks above the city to the viewpoint, down
  *    to the docks, over the drawbridge and flat out along the promenade;
  *    reversed it's the 12% ramp up from the docks.
@@ -21,7 +24,23 @@ import { along, mirrorLegs, pickClimb, pickSprint, round, type BuiltLeg, type Ro
  * registry at load and this module imports it back.
  */
 
-const CRIT_SPRINT = 300;
+/** The quay sprints: flag turn → line (forward), lighthouse hairpin → line (reverse). */
+const CRIT_SPRINT = 200;
+const CRIT_SPRINT_REV = 230;
+
+/** Route distance of the sample nearest (x, z) within [lo, hi). */
+function routeAt(route: Route, x: number, z: number, lo = 0, hi = route.length): number {
+  let best = lo;
+  let bd = Infinity;
+  for (let k = Math.max(0, Math.floor(lo / route.step)); k < Math.min(route.count, Math.ceil(hi / route.step)); k++) {
+    const d = (route.xs[k] - x) ** 2 + (route.zs[k] - z) ** 2;
+    if (d < bd) {
+      bd = d;
+      best = k * route.step;
+    }
+  }
+  return best;
+}
 
 /** Second pass of the riders' line over the velodrome finish line, on the track edge (m). */
 function velodromeFinish(roads: RoadNetwork): number {
@@ -101,27 +120,42 @@ export function cadenceRoutes(): RouteDefinition[] {
     {
       id: "port-cadence-crit",
       name: "Port Cadence Crit",
-      description: "Downtown street circuit: twelve tight corners behind the barriers, the cobbled east street, the old-town chicane and a drag race to the line under the gantry.",
+      description:
+        "City circuit from the harbour quay: round the lighthouse hairpin, under the market's glass roof, up the Cathedral's brick climb to the square, down past the canal and over the bridge, three rollers between the towers and the flag turn to a flat-out quay sprint under the gantry.",
       path: (roads) => critLegs(roads, 1),
       oppositeId: "port-cadence-crit-reverse",
       segments: (route) => {
-        const fin = finishSprint(route, "crit-sprint", "Rue Royale Sprint", CRIT_SPRINT);
-        const prime = pickSprint(route, [[fin.start, fin.end]], 300);
-        return [...(prime ? [{ id: "crit-prime", name: "Quai Prime", kind: "sprint" as const, ...prime }] : []), fin].sort((a, b) => a.start - b.start);
+        const fin = finishSprint(route, "crit-sprint", "Quai Sprint", CRIT_SPRINT);
+        // The prime: the Cathedral climb's brick setts, foot to the square.
+        const a = routeAt(route, CRIT_BRICK[0][0], CRIT_BRICK[0][1]);
+        const b = routeAt(route, CRIT_BRICK[1][0], CRIT_BRICK[1][1]);
+        const prime: SegmentDefinition = { id: "crit-prime", name: "Cathedral Prime", kind: "climb", start: Math.min(a, b), end: Math.max(a, b) };
+        return [prime, fin].sort((x, y) => x.start - y.start);
       },
+      // The flat quay both ways: the reverse's run-in (line → lighthouse here) is this lap's opening drag.
+      mirrorSprints: [{ of: "crit-sprint-rev", id: "crit-quay-drag", name: "Quai Drag" }],
     },
     {
       id: "port-cadence-crit-reverse",
       name: "Port Cadence Crit Reverse",
-      description: "The crit the other way round: anticlockwise through the corners, down the cobbles and out of the chicane to the line.",
+      description:
+        "The circuit the other way: out round the flag turn, over the rollers, up from the canal to the square, down the Cathedral's bricks, through the market and round the lighthouse to the line on the quay.",
       path: (roads) => critLegs(roads, -1),
       oppositeId: "port-cadence-crit",
       reverse: true,
       segments: (route) => {
-        const prime = pickSprint(route, [[0, CRIT_SPRINT + 20]], 300);
-        return prime ? [{ id: "crit-prime-rev", name: "Boulevard Prime", kind: "sprint", ...prime }] : [];
+        const fin = finishSprint(route, "crit-sprint-rev", "Quai Sprint North", CRIT_SPRINT_REV);
+        // The prime: up from the canal chicane to the top of the Old Town (the descent the other way).
+        const start = routeAt(route, CRIT_COURSE[7][0], CRIT_COURSE[7][1]);
+        let end = start;
+        for (let d = 0; d <= 400; d += route.step) {
+          const k = Math.round((start + d) / route.step);
+          if (route.elevations[k] > route.elevations[Math.round(end / route.step)]) end = start + d;
+        }
+        const prime: SegmentDefinition = { id: "crit-prime-rev", name: "Canal Prime", kind: "climb", start: start + 10, end };
+        return [prime, fin].sort((x, y) => x.start - y.start);
       },
-      mirrorSprints: [{ of: "crit-sprint", id: "crit-sprint-rev", name: "Rue Royale Reverse" }],
+      mirrorSprints: [{ of: "crit-sprint", id: "crit-quay-drag-rev", name: "Quai Drag South" }],
     },
     {
       id: "harbour-hill",

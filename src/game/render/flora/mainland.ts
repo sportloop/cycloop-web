@@ -13,6 +13,7 @@ import { SCATTER_CELL, unpackBins, type Bins, type PackedBins } from "../workers
 import { mainlandScatterOf } from "../workers/tasks";
 import { TREE_SHAPE, floraLevels, levelChunk, levelMesh, updateLods, type LodChunk, type Placement } from "./index";
 import { getSpecies, type SpeciesId } from "./species";
+import { hardscapeTop, onWalkableRegistered } from "../walkable";
 
 /**
  * Mainland vegetation, streamed: the same species as the island, scattered
@@ -67,7 +68,7 @@ export function createMainlandFlora(world: World) {
   const spec = getSpecies;
   // Warm the shared species + their LOD materials now (load time), not mid-ride.
   const warmup = new THREE.Group();
-  for (const id of ["broadleaf", "pine", "cypress", "olive", "birch", "maple", "bush", "rock", "hedge", "grass", "poppy", "daisy", "cornflower", "reeds"] as SpeciesId[]) {
+  for (const id of ["broadleaf", "pine", "pineSnow", "cypress", "olive", "birch", "maple", "bush", "rock", "hedge", "grass", "poppy", "daisy", "cornflower", "reeds"] as SpeciesId[]) {
     for (const lv of floraLevels(spec(id))) warmup.add(new THREE.InstancedMesh(lv.geo, lv.material, 1));
   }
   // Mainland + Hollowpine (the streamed, non-Cycloop regions): one bounds over both.
@@ -98,7 +99,46 @@ export function createMainlandFlora(world: World) {
   /** Route-aware ranking of cells (set by the system from the work queue). */
   let focus: StreamFocus | null = null;
 
+  /** Trees, rocks and bushes keep off every town's paving (render/walkable.ts). Returns whether any went. */
+  const offPaving = (bins: Bins, b?: { x0: number; x1: number; z0: number; z1: number }) => {
+    let cut = false;
+    for (const [id, list] of bins) {
+      const keep = list.filter((p) => (b && (p.x < b.x0 || p.x > b.x1 || p.z < b.z0 || p.z > b.z1)) || hardscapeTop(p.x, p.z) === null);
+      if (keep.length !== list.length) {
+        bins.set(id, keep);
+        cut = true;
+      }
+    }
+    return cut;
+  };
+  // A town registered after its cells were scattered: clear its paving and rebuild those cells.
+  const unlisten = onWalkableRegistered((p) => {
+    for (const c of [...coverCells.values()]) {
+      const [cx, cz] = c.key.split(",").map(Number);
+      const x0 = cx * COVER_CELL;
+      const z0 = cz * COVER_CELL;
+      if (x0 > p.x1 || x0 + COVER_CELL < p.x0 || z0 > p.z1 || z0 + COVER_CELL < p.z0) continue;
+      disposeGroup(c.group);
+      coverCells.delete(c.key);
+      liveDirty = true;
+    }
+    for (const c of cells.values()) {
+      if (!c.trees) continue;
+      const x0 = c.cx * CELL;
+      const z0 = c.cz * CELL;
+      if (x0 > p.x1 || x0 + CELL < p.x0 || z0 > p.z1 || z0 + CELL < p.z0) continue;
+      if (!offPaving(c.trees, p)) continue;
+      pendingTiles.add(tileOf(Math.floor(c.cx / PER_TILE), Math.floor(c.cz / PER_TILE)));
+      if (c.near) {
+        disposeGroup(c.near.group);
+        c.near = null;
+        liveDirty = true;
+      }
+    }
+  });
+
   const scattered = (cell: Cell, bins: Bins) => {
+    offPaving(bins);
     cell.trees = bins;
     cell.work = null;
     cell.task = null;
@@ -154,6 +194,7 @@ export function createMainlandFlora(world: World) {
     const bins: Bins = new Map();
     const rng = createRng((cx * 83492791) ^ (cz * 2654435761) ^ 0xc0ffee);
     const add = (id: SpeciesId, x: number, z: number, s: number) => {
+      if (hardscapeTop(x, z) !== null) return; // (not through a town's paving)
       const y = surface(x, z) - 0.04 * s;
       let list = bins.get(id);
       if (!list) bins.set(id, (list = []));
@@ -507,6 +548,7 @@ export function createMainlandFlora(world: World) {
       return this.pending() < Infinity;
     },
     dispose() {
+      unlisten();
       for (const c of cells.values()) disposeGroup(c.near?.group ?? null);
       for (const c of coverCells.values()) disposeGroup(c.group);
       for (const t of tiles.values()) disposeGroup(t.lo);

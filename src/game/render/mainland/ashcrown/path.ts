@@ -14,6 +14,10 @@ export type AshPath = {
   part: Uint8Array;
   /** Paved half width per sample. */
   half: Float32Array;
+  /** Crossfall per sample (surface rises `bank` m per m to the road's left: RoadEdge.bank). */
+  bank?: Float32Array;
+  /** Act per sample (world/roads/ashcrownPlan.ts ACT). */
+  act: Uint8Array;
   count: number;
   step: number;
   length: number;
@@ -23,9 +27,9 @@ export type AshPath = {
   wfS: number;
 };
 
-export type AshSample = { x: number; y: number; z: number; tx: number; tz: number; part: number; half: number };
+export type AshSample = { x: number; y: number; z: number; tx: number; tz: number; part: number; half: number; act: number; bank?: number; grade?: number };
 
-export function sampleAsh(p: AshPath, s: number, out: AshSample = { x: 0, y: 0, z: 0, tx: 1, tz: 0, part: 0, half: 4 }): AshSample {
+export function sampleAsh(p: AshPath, s: number, out: AshSample = { x: 0, y: 0, z: 0, tx: 1, tz: 0, part: 0, half: 4, act: 0 }): AshSample {
   const f = Math.max(0, Math.min(p.count - 1, s / p.step));
   const i = Math.min(p.count - 2, Math.floor(f));
   const t = f - i;
@@ -41,6 +45,9 @@ export function sampleAsh(p: AshPath, s: number, out: AshSample = { x: 0, y: 0, 
   out.tz = tz;
   out.part = p.part[t < 0.5 ? i : i + 1];
   out.half = p.half[t < 0.5 ? i : i + 1];
+  out.act = p.act[t < 0.5 ? i : i + 1];
+  out.grade = (p.ys[i + 1] - p.ys[i]) / p.step;
+  out.bank = p.bank ? p.bank[i] + (p.bank[i + 1] - p.bank[i]) * t : 0;
   return out;
 }
 
@@ -62,6 +69,8 @@ export type AshHairpin = {
   /** Number as signed for riders climbing (counts down to the summit). */
   n: number;
   part: number;
+  /** Act (world/roads/ashcrownPlan.ts ACT). */
+  act: number;
   cx: number;
   cz: number;
   r: number;
@@ -82,3 +91,18 @@ export type AshKm = {
   grade: number;
   title: string;
 };
+
+/** A structure / set piece on the chain (world/roads/ashcrownPlan.ts AshcrownSpan), in chain distance. */
+export type AshSpan = { kind: "tunnel" | "bridge" | "gallery" | "falls"; id: string; s0: number; s1: number };
+
+/** Chain distance range of an act (first / last sample with it). */
+export function actRange(p: AshPath, act: number): [number, number] | null {
+  let a = -1;
+  let b = -1;
+  for (let i = 0; i < p.count; i += 1) {
+    if (p.act[i] !== act) continue;
+    if (a < 0) a = i;
+    b = i;
+  }
+  return a < 0 ? null : [a * p.step, b * p.step];
+}

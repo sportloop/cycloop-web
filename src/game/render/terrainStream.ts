@@ -4,6 +4,7 @@ import { WORLD_SIZE } from "../world/island";
 import { FIELD_GLSL, FIELD_LOOKS, FIELD_SETS, FIELD_USES } from "../world/mainlandFields";
 import { REGIONS } from "../world/regions";
 import { addShaderPatch, setOutline, toonGradient } from "./toon";
+import { setTunnelClips, TUNNEL_CLIP_PATCH } from "./tunnelClip";
 import { streamWorkers, WorkerUnavailable, type TaskHandle } from "./workers/pool";
 import { buildTerrainNode, packParent, perimeter, type TerrainNodeData, type TerrainNodeSpec } from "./workers/terrainNode";
 import type { StreamFocus } from "./workQueue";
@@ -173,6 +174,9 @@ export class StreamedTerrain {
     const material = new THREE.MeshToonMaterial({ vertexColors: true, gradientMap: toonGradient() });
     setOutline(material, { thickness: 0 });
     addShaderPatch(material, landPatch(this.lod));
+    // Tunnel portals cut into the hillside (render/tunnelClip.ts).
+    setTunnelClips(world);
+    addShaderPatch(material, TUNNEL_CLIP_PATCH);
     material.userData.nightLit = true;
     this.material = material;
 

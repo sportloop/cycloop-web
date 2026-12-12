@@ -20,7 +20,7 @@ export function spokesKitFactories(world: World): MainlandKitFactory[] {
     const frames = edgeFrames(world, br.edge, 0, Infinity, br.kind === "stone" ? 1.5 : 2);
     const bb = bounds(frames);
     const hides = e.bridges.map((_, k) => bridgeName(br.edge, k));
-    const spec = { frames, half: e.style.half, name: br.name };
+    const spec = { frames, half: e.style.half, name: br.name, otherRoad: (x: number, z: number) => world.traffic.roadsNear(x, z, 0.5).some((r) => r.id !== br.edge) };
     out.push({
       id: `spokes:${br.edge}`,
       at: bb.at,

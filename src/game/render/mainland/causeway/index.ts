@@ -14,6 +14,7 @@ import { placeLamp } from "../castle/furniture";
 import { buildBridge } from "../river";
 import { runSteps, type KitSteps } from "../steps";
 import type { KitBuild, SiteContext } from "../types";
+import { registerBuilding } from "../standalone";
 
 /**
  * The causeway from Saltwind Strand to Cycloop Island, dressed so the 3.4 km
@@ -142,12 +143,29 @@ export function* causewaySteps(ctx: SiteContext, spec: CausewaySpec): KitSteps<C
   };
 
   const STATION = 6;
+  /** The parapet's outer face, m beyond the road's half width (wall at half + 0.9, 0.5 thick). */
+  const PARAPET_CLEAR = 1.2;
   for (const side of [-1, 1]) {
     let wallRun: { a: THREE.Vector3; b: THREE.Vector3 }[] = [];
     const flushWall = () => {
       for (const w of wallRun) {
         baker.geo(wallPiece(w.a, w.b, 0.62, 0.5, WALL), undefined, "solid");
         baker.geo(wallPiece(v3(w.a.x, w.a.y + 0.62, w.a.z), v3(w.b.x, w.b.y + 0.62, w.b.z), 0.1, 0.62, COPING), undefined, "solid");
+      }
+      // A capped end pier at each end of the run, so the wall doesn't stop in a bare cut.
+      if (wallRun.length) {
+        const ends: [THREE.Vector3, THREE.Vector3][] = [
+          [wallRun[0].a, wallRun[0].b],
+          [wallRun[wallRun.length - 1].b, wallRun[wallRun.length - 1].a],
+        ];
+        for (const [p, q] of ends) {
+          const l = Math.hypot(q.x - p.x, q.z - p.z) || 1;
+          const ux = ((q.x - p.x) / l) * 0.42;
+          const uz = ((q.z - p.z) / l) * 0.42;
+          const lo = p.y - 0.3;
+          baker.geo(wallPiece(v3(p.x - ux, lo, p.z - uz), v3(p.x + ux, lo, p.z + uz), 0.3 + 0.95, 0.84, WALL), undefined, "solid");
+          baker.geo(wallPiece(v3(p.x - ux * 1.15, p.y + 0.95, p.z - uz * 1.15), v3(p.x + ux * 1.15, p.y + 0.95, p.z + uz * 1.15), 0.14, 0.98, COPING), undefined, "solid");
+        }
       }
       wallRun = [];
     };
@@ -166,18 +184,26 @@ export function* causewaySteps(ctx: SiteContext, spec: CausewaySpec): KitSteps<C
           const o = wl - 0.4 + (rng() - 0.5) * 0.9;
           const x = p.x - p.tz * side * o;
           const z = p.z + p.tx * side * o;
-          addRock(x, Math.max(-0.6, H(x, z)) - 0.25, z, 0.85 + rng() * 0.6);
+          // On a steep bank, sit on the slope (half way up to its high side), not sunk into it.
+          const rr = 0.85 + rng() * 0.6;
+          let hiSide = H(x, z);
+          for (let k2 = 0; k2 < 4; k2 += 1) hiSide = Math.max(hiSide, H(x + Math.cos(k2 * 1.571) * rr, z + Math.sin(k2 * 1.571) * rr));
+          // Riprap stays outside the parapet (a block within reach of it would sit on the wall's coping).
+          const clearOfParapet = (off: number, r: number) => off - r * 1.3 > half + PARAPET_CLEAR;
+          if (clearOfParapet(o, rr)) addRock(x, Math.max(-0.6, (H(x, z) + hiSide) / 2) - 0.25, z, rr);
           if (rng() < 0.7) {
             const o2 = wl - 2 + rng() * 0.6;
             const x2 = p.x - p.tz * side * o2;
             const z2 = p.z + p.tx * side * o2;
-            addRock(x2, H(x2, z2) - 0.2, z2, 0.5 + rng() * 0.35);
+            const r2 = 0.5 + rng() * 0.35;
+            if (clearOfParapet(o2, r2)) addRock(x2, H(x2, z2) - 0.2, z2, r2);
           }
           if (rng() < 0.2) {
             const o3 = wl + 1 + rng() * 1.6;
             const x3 = p.x - p.tz * side * o3;
             const z3 = p.z + p.tx * side * o3;
-            addRock(x3, -0.55, z3, 0.6 + rng() * 0.4);
+            // Awash only where the bed is below it (not sunk into a bank past the waterline).
+            if (H(x3, z3) < -0.9) addRock(x3, -0.55, z3, 0.6 + rng() * 0.4);
           }
         }
       }
@@ -289,6 +315,7 @@ export function* causewaySteps(ctx: SiteContext, spec: CausewaySpec): KitSteps<C
     const hx = GULL_ROCK.x + nx * 8 - gs.tx * 14;
     const hz = GULL_ROCK.z + nz * 8 - gs.tz * 14;
     const hutYaw = Math.atan2(-nx, -nz);
+    registerBuilding({ name: "Gull Rock fishing hut", x: hx, z: hz, w: 4.6, d: 3.6, yaw: hutYaw, floor: H(hx, hz) - 0.1 });
     baker.geo(fishingHut(), new THREE.Matrix4().compose(v3(hx, H(hx, hz) - 0.1, hz), new THREE.Quaternion().setFromAxisAngle(UPV, hutYaw), v3(1, 1, 1)), "solid");
     for (let k = 0; k < 5; k += 1) {
       const a = hutYaw + (rng() - 0.5) * 1.6;
@@ -601,7 +628,8 @@ function beaconTower(): Geo {
 
 /** The beacon's lantern (glow, flashes). */
 function beaconLamp(): Geo {
-  return mergeAll([pcyl(0.62, 0.62, 1.05, "#fff2b0", 0, 7.8, 0, 12)]);
+  // Up to the cap (9.25 m): the cap sat 0.4 m clear of the lantern on nothing.
+  return mergeAll([pcyl(0.62, 0.62, 1.45, "#fff2b0", 0, 7.8, 0, 12)]);
 }
 
 /** Plank jetty along +Z from the shore (origin) `len` m out, deck ~1 m above the sea, posts to the bed. */

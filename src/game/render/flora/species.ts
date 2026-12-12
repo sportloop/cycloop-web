@@ -23,6 +23,7 @@ import {
   vineRow,
   wildflowerPatch,
 } from "../props/vegetation";
+import { snowPineTree } from "../mainland/ashcrown/snowProps";
 import { bakeSway } from "./wind";
 
 /**
@@ -32,6 +33,7 @@ import { bakeSway } from "./wind";
 export type SpeciesId =
   | "broadleaf"
   | "pine"
+  | "pineSnow"
   | "cypress"
   | "palm"
   | "cherry"
@@ -110,6 +112,8 @@ const DEFS: Record<SpeciesId, Def> = {
   broadleaf: { ...TREE, name: "Broadleaf", build: () => tree(broadleafTree(), 0.32) },
   // Low-poly already: hi straight to the impostor.
   pine: { ...TREE, name: "Pine", range: 210, build: () => tree(pineTree(), 0.28) },
+  // Ashcrown above the snow line (world/snow.ts): snow-laden, a little stiffer.
+  pineSnow: { ...TREE, name: "Pine (snow)", range: 210, build: () => tree(snowPineTree(), 0.18) },
   cypress: { ...TREE, name: "Cypress", range: 210, build: () => tree(cypressTree(), 0.35) },
   palm: { ...TREE, name: "Palm", build: () => tree(palmTree(), 0.45) },
   cherry: { ...TREE, name: "Cherry blossom", build: () => tree(cherryTree(), 0.3) },

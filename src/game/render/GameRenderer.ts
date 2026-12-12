@@ -105,7 +105,11 @@ export class GameRenderer {
     routeId: string = world.route.id
   ) {
     // MSAA happens in the post pipeline's scene target, not on the canvas.
-    const renderer = new THREE.WebGLRenderer({ antialias: false, powerPreference: "high-performance" });
+    // Reversed depth (EXT_clip_control) into the post pipeline's float depth target: depth
+    // precision that holds out to the 45 km far plane. With a standard 24-bit buffer and
+    // near 0.25 m the error was ~1 m at 2 km, so the sea and the sand z-fought on every
+    // distant beach as the camera moved. Falls back to standard depth without the extension.
+    const renderer = new THREE.WebGLRenderer({ antialias: false, powerPreference: "high-performance", reversedDepthBuffer: true });
     renderer.setPixelRatio(Math.min(window.devicePixelRatio, quality === "high" ? 1.5 : 1));
     renderer.shadowMap.enabled = true;
     renderer.shadowMap.type = THREE.PCFShadowMap;

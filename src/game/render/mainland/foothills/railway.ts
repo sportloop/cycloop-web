@@ -4,7 +4,7 @@ import { paint, textGeometry, type Geo } from "../../props/countryside-geo";
 import { toonColor, toonVertexColors } from "../../toon";
 import type { KitBuild, PathXZ, SiteContext } from "../types";
 import { runSteps, type KitSteps } from "../steps";
-import { cumulative, finish, masonry, masonryMaterial, mergeVC, mergeVCSteps, pathLength, resample, rngFor, samplePath, Soup, type XZ } from "./common";
+import { cumulative, finish, masonry, masonryMaterial, mergeVC, mergeVCSteps, pathLength, resample, rngFor, samplePath, Soup, type PathSample, type XZ } from "./common";
 
 /**
  * Old stone railway: multi-arch viaduct, tunnel portal, disused ground track
@@ -41,17 +41,19 @@ export type ViaductSpec = {
 };
 
 const STONE = ["#c4b292", "#bba98a", "#cbb998"];
+/** A pier footprint keeps this far (m) off the paved edge of any road passing under. */
+export const PIER_ROAD_CLEAR = 1.5;
 const RING = "#a8977a";
 const CORNICE = "#dcd0b4";
 
 /** Viaduct arch opening shape (local x along the span, y up) — outer contour incl. half-piers. */
-function spanShape(d: number, bottom: number, top: number, r: number, spring: number, upper?: { spring: number; r: number }) {
+function spanShape(d: number, bottom: number, top: number, r: number, spring: number, upper?: { spring: number; r: number }, ry = r) {
   const s = new THREE.Shape();
   s.moveTo(-d / 2, bottom);
   if (r > 0.5) {
     s.lineTo(-r, bottom);
     s.lineTo(-r, spring);
-    s.absarc(0, spring, r, Math.PI, 0, true);
+    s.absellipse(0, spring, r, ry, Math.PI, 0, true, 0);
     s.lineTo(r, bottom);
   }
   s.lineTo(d / 2, bottom);
@@ -70,16 +72,82 @@ function spanShape(d: number, bottom: number, top: number, r: number, spring: nu
   return s;
 }
 
-/** Half-annulus voussoir ring around an arch (extruded across the deck). */
-function archRing(r: number, spring: number, depth: number, thick = 0.75) {
+/**
+ * Half-annulus voussoir ring around an arch (extruded across the deck). Its
+ * soffit stands `ARCH_RING_INSET` proud of the opening it lines: an intrados
+ * coincident with the wall's own arch face z-fights (the soffit flickers).
+ */
+export const ARCH_RING_INSET = 0.08;
+function archRing(r: number, spring: number, depth: number, thick = 0.75, ry = r) {
   const s = new THREE.Shape();
-  s.absarc(0, spring, r + thick, 0, Math.PI, false);
-  s.lineTo(-r, spring);
-  s.absarc(0, spring, r, Math.PI, 0, true);
+  const ri = r - ARCH_RING_INSET;
+  const ryi = ry - ARCH_RING_INSET;
+  s.absellipse(0, spring, r + thick, ry + thick, 0, Math.PI, false, 0);
+  s.lineTo(-ri, spring);
+  s.absellipse(0, spring, ri, ryi, Math.PI, 0, true, 0);
   s.closePath();
   const g = new THREE.ExtrudeGeometry(s, { depth, bevelEnabled: false, curveSegments: 14 });
   g.translate(0, 0, -depth / 2);
   return g;
+}
+
+/** Clearance (m) from a pier's footprint (battered pilasters included) at `p` (unit tangent tx, tz) to the nearest road edge. */
+function pierClear(p: { x: number; z: number; tx: number; tz: number }, W: number, pw: number, rd: (x: number, z: number) => number) {
+  const along = 0.55 * pw + 0.3;
+  const across = W / 2 + 1.0;
+  let m = Infinity;
+  for (const a of [-along, 0, along]) for (const c of [-across, 0, across]) m = Math.min(m, rd(p.x + p.tx * a - p.tz * c, p.z + p.tz * a + p.tx * c));
+  return m;
+}
+
+/** Does a road run under the span a → b (its paved surface anywhere across the viaduct's width)? */
+function spanOverRoad(a: { x: number; z: number }, b: { x: number; z: number }, W: number, rd: (x: number, z: number) => number) {
+  const d = Math.hypot(b.x - a.x, b.z - a.z) || 1;
+  const tx = (b.x - a.x) / d;
+  const tz = (b.z - a.z) / d;
+  for (let u = 1; u < d - 1; u += 1) for (const c of [-W / 2 - 0.5, 0, W / 2 + 0.5]) if (rd(a.x + tx * u - tz * c, a.z + tz * u + tx * c) < 0.5) return true;
+  return false;
+}
+
+/**
+ * Pier stations along a viaduct of length `L`: ends at the abutments, piers
+ * about `span` apart, none within PIER_ROAD_CLEAR of a road: the stretches a
+ * pier can't stand on become single spans with a pier just either side.
+ */
+export function pierStations(path: PathXZ, L: number, span: number, W: number, rd?: (x: number, z: number) => number): PathSample[] {
+  const cum = cumulative(path);
+  const pw = Math.min(3.2, span * 0.2);
+  // Stretches where no pier may stand, widened by half a metre either side.
+  const gaps: [number, number][] = [];
+  if (rd) {
+    let a = -1;
+    for (let s = 2; s <= L - 2; s += 0.5) {
+      const bad = pierClear(samplePath(path, s, cum), W, pw, rd) < PIER_ROAD_CLEAR;
+      if (bad && a < 0) a = s;
+      if (a >= 0 && (!bad || s + 0.5 > L - 2)) {
+        gaps.push([a - 0.5, s + 0.5]);
+        a = -1;
+      }
+    }
+  }
+  // Fixed piers either side of each gap (none crowding an abutment), even spacing between.
+  const fixed = [0];
+  for (const [lo, hi] of gaps) {
+    if (lo > 6) fixed.push(lo);
+    if (hi < L - 6) fixed.push(hi);
+  }
+  fixed.push(L);
+  const out: number[] = [];
+  for (let k = 0; k + 1 < fixed.length; k += 1) {
+    const s0 = fixed[k];
+    const s1 = fixed[k + 1];
+    if (s1 - s0 < 0.5) continue;
+    const overGap = gaps.some(([lo, hi]) => lo < s1 - 0.01 && hi > s0 + 0.01);
+    const n = overGap ? 1 : Math.max(1, Math.round((s1 - s0) / span));
+    for (let i = 0; i < n; i += 1) out.push(s0 + ((s1 - s0) * i) / n);
+  }
+  out.push(L);
+  return out.map((s) => samplePath(path, s, cum));
 }
 
 function box(w: number, h: number, d: number, x: number, y: number, z: number, hex: string, mortar = 0) {
@@ -129,18 +197,14 @@ export function* railwayViaductSteps(ctx: SiteContext, spec: ViaductSpec): KitSt
   const root = new THREE.Group();
   root.name = "viaduct";
   const L = pathLength(path);
-  // Nudge the span so no pier lands on a road passing under.
-  let n = Math.max(1, Math.round(L / span));
-  if (ctx.roadDistance) {
-    const clearance = (k: number) => Math.min(...resample(path, L / k).map((p) => ctx.roadDistance!(p.x, p.z)));
-    const want = n;
-    for (let j = 0; j <= 14 && clearance(n) < 4; j += 1)
-      for (const k of [want + j, want - j]) if (k > 0 && clearance(k) > clearance(n)) n = k;
-  }
-  const st = resample(path, L / n);
+  // Piers: evenly spaced, except that none may stand on (or within
+  // PIER_ROAD_CLEAR of) a road passing under — measured at the corners of the
+  // footprint, battered pilasters included. Where a road crosses, the piers
+  // stand either side of it and that span is one wide (flattened) arch.
+  const st = pierStations(path, L, span, W, ctx.roadDistance);
   const solid: Geo[] = [];
   const railY = (i: number) => st[i].y ?? ctx.heightAt(st[i].x, st[i].z) + RAIL_ON_GROUND;
-  const pw = Math.min(3.2, (L / n) * 0.2);
+  const pw = Math.min(3.2, span * 0.2);
 
   for (let i = 0; i < st.length - 1; i++) {
     const a = st[i];
@@ -161,17 +225,20 @@ export function* railwayViaductSteps(ctx: SiteContext, spec: ViaductSpec): KitSt
     }
     const bottom = gmin - 2.5;
     const r = (d - pw) / 2;
-    const spring = top - 1.4 - r;
-    const solidWall = spring < gmax + 0.8; // ground too high for an opening
+    // A road passes under this span: always an opening, flattened (elliptical) so it springs clear of the ground.
+    const overRoad = !!ctx.roadDistance && spanOverRoad(a, b, W, ctx.roadDistance);
+    const ry = overRoad ? Math.max(3, Math.min(r, top - 1.4 - (gmax + 0.8))) : r;
+    const spring = top - 1.4 - ry;
+    const solidWall = !overRoad && spring < gmax + 0.8; // ground too high for an opening
     const tall = spring - gmin;
     let upper: { spring: number; r: number } | undefined;
     let lowerSpring = spring;
-    if (!solidWall && tall > r + 16) {
+    if (!solidWall && !overRoad && tall > r + 16) {
       // Two tiers: a lower arcade and an upper one.
       lowerSpring = gmin + (tall - r) * 0.48;
       upper = { spring, r };
     }
-    const shape = spanShape(d + 0.02, bottom, top, solidWall ? 0 : r, upper ? lowerSpring : spring, upper ? { spring: upper.spring, r: upper.r } : undefined);
+    const shape = spanShape(d + 0.02, bottom, top, solidWall ? 0 : r, upper ? lowerSpring : spring, upper ? { spring: upper.spring, r: upper.r } : undefined, ry);
     if (upper) {
       // The upper hole sits fully inside the wall.
     }
@@ -179,7 +246,7 @@ export function* railwayViaductSteps(ctx: SiteContext, spec: ViaductSpec): KitSt
     body.translate(0, 0, -W / 2);
     const parts: Geo[] = [masonry(paint(body, STONE[i % 3]), 1)];
     if (!solidWall) {
-      parts.push(masonry(paint(archRing(r, upper ? lowerSpring : spring, W + 0.16), RING), 1));
+      parts.push(masonry(paint(archRing(r, upper ? lowerSpring : spring, W + 0.16, 0.75, ry), RING), 1));
       if (upper) {
         parts.push(masonry(paint(archRing(r, upper.spring, W + 0.16), RING), 1));
         // Band between the tiers.
@@ -358,10 +425,10 @@ export function buildRailTunnelPortal(ctx: SiteContext, spec: TunnelPortalSpec):
       solid.push(mor ? masonry(paint(g, hex), 1) : paint(g, hex));
     }
   }
-  // Track entering the tunnel + a little outside.
+  // Track into the tunnel (outside the portal the line's own track runs: one track, not two drawn over each other).
   const tr: Geo[] = [];
-  trackPiece(tr, 30, 0, rng, true);
-  for (const g of tr) solid.push(g.rotateY(Math.PI / 2).translate(0, 0, 5));
+  trackPiece(tr, 10, 0, rng, false);
+  for (const g of tr) solid.push(g.rotateY(Math.PI / 2).translate(0, 0, -5));
   // Old signal post by the portal.
   solid.push(box(0.25, 6, 0.25, r + 2.6, -0.4, 3.5, "#3a3236"));
   solid.push(box(0.2, 0.9, 1.4, r + 2.6, 4.6, 3.5, "#d8392f"));
