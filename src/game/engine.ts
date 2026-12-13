@@ -1,3 +1,5 @@
+import { placeAt } from "./audio/place";
+import type { AudioSink, MusicCue } from "./audio/types";
 import type { RiderController } from "./core/controllers";
 import type { GameEvent } from "./core/events";
 import { BotController } from "./core/controllers";
@@ -195,6 +197,10 @@ export class GameEngine {
   private tourRidden = 0;
   /** Dev only: force the local rider's power (watts) without a trainer. */
   devPower: number | null = null;
+  /** The soundtrack (audio/GameAudio.ts), once the player has unlocked audio. */
+  private audio: AudioSink | null = null;
+  /** Workout target last frame, to hear interval changes. */
+  private lastTarget: number | null = null;
 
   constructor(
     container: HTMLElement,
@@ -268,6 +274,11 @@ export class GameEngine {
 
   setPaused(paused: boolean) {
     this.paused = paused;
+  }
+
+  /** Attach (or detach) the soundtrack. The engine only reports; the sink decides what to play. */
+  setAudio(sink: AudioSink | null) {
+    this.audio = sink;
   }
 
   get isStarted() {
@@ -525,6 +536,7 @@ export class GameEngine {
     }
     this.lastElevation = elevation;
     this.trackRace(riding);
+    if (this.audio && riding) this.cueAudio(route, workout);
 
     this.powerWindow.push({ t: now, p: state.power });
     while (this.powerWindow.length && now - this.powerWindow[0].t > 3000) this.powerWindow.shift();
@@ -589,6 +601,7 @@ export class GameEngine {
     if (road) {
       const p = this.coverage.progress();
       this.callout("info", `New road: ${road.name}`, `${p.ridden} / ${p.total} roads ridden`);
+      this.audio?.cue("new-road");
       if (this.coverage.complete) this.unlock(ACHIEVEMENTS.tour);
     }
     if (this.coverage.dirty && now - this.coverageSavedAt > 5000) {
@@ -601,6 +614,7 @@ export class GameEngine {
     if (!this.coverage.award(a.id)) return;
     saveCoverage(this.coverage);
     this.callout("trophy", `Achievement: ${a.name}`, a.detail);
+    this.audio?.cue("achievement");
   }
 
   private callout(tone: Callout["tone"], title: string, detail?: string) {
@@ -759,6 +773,29 @@ export class GameEngine {
     }
   }
 
+  /** This frame's moments that matter to the music (local rider only), plus workout interval changes. */
+  private cueAudio(route: Route, workout: { active: boolean; targetPower: number | null }) {
+    const audio = this.audio!;
+    const me = this.session.local.profile.id;
+    const cue = (c: MusicCue) => audio.cue(c);
+    for (const e of this.events) {
+      if (e.type === "segment-complete" && e.riderId === me) {
+        const kind = route.segments.find((s) => s.id === e.segmentId)?.kind;
+        if (kind === "climb") cue("kom");
+        else if (kind === "sprint") cue("sprint");
+        if (e.isPersonalBest) cue("pb");
+      } else if (e.type === "lap" && e.riderId === me) cue("lap");
+      else if (e.type === "dropped" && e.riderId === me) cue("dropped");
+      else if (e.type === "group-formed" && e.riderIds.includes(me)) cue("regrouped");
+    }
+    // A step in the workout's target (not a ramp's creep) is a new interval.
+    const target = workout.active ? workout.targetPower : null;
+    if (target !== null && this.lastTarget !== null && Math.abs(target - this.lastTarget) >= 0.08 * this.settings.ftp) {
+      cue(target > this.lastTarget ? "interval-up" : "interval-down");
+    }
+    this.lastTarget = target;
+  }
+
   private ftpOf(c: RiderController) {
     if (c === this.session.local) return this.settings.ftp;
     if (c instanceof BotController) return c.personality.wkg * c.profile.weight * 1.15;
@@ -845,5 +882,25 @@ export class GameEngine {
     };
     this.hud = hud;
     this.listeners.forEach((l) => l(hud));
+
+    if (this.audio) {
+      const at = route.sample(pos);
+      const place = placeAt(this.world, route.id, at.x, at.y, at.z);
+      this.audio.frame({
+        riding: this.started && !this.paused,
+        paused: this.paused,
+        cadence: s.cadence,
+        power3s,
+        ftp: this.settings.ftp,
+        speed: hud.speed,
+        grade: hud.grade,
+        groupSize: hud.groupSize,
+        segment: hud.segment ? { kind: hud.segment.kind, remaining: hud.segment.remaining } : null,
+        breakaway: Number.isFinite(this.gapLevel) && this.gapLevel >= 5,
+        routeId: route.id,
+        surface: route.surfaceAt(pos),
+        ...place,
+      });
+    }
   }
 }
