@@ -1,7 +1,8 @@
 # Multiplayer (PoC)
 
 `npm run server` (env `PORT` 8787, `AMBIENT` riders/km 0.15, `STATS` s 5), then `/ride?server=ws://localhost:8787`
-(or `NEXT_PUBLIC_CYCLOOP_SERVER`). No server URL = offline, bots in the browser.
+(or `NEXT_PUBLIC_CYCLOOP_SERVER`). Production builds default to `wss://ws.cycloop.bike` (Mac mini, behind a
+Cloudflare tunnel). No server URL in dev, or `?server=off`, = offline, bots in the browser.
 
 - **Server** (`server/index.ts`, logic in `src/game/server/room.ts`): one shared world. Simulates all AI riders with the
   same `core/` code as offline: a bunch per route a player picks plus the ambient population (`world/population.ts`,

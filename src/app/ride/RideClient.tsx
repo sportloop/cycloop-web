@@ -190,8 +190,9 @@ export default function RideClient({ workouts }: { workouts: WorkoutOption[] }) 
         bots: s.bots,
         quality: s.quality,
         routeId: s.routeId,
-        // Multiplayer (PoC): `&server=ws://host:8787`, else NEXT_PUBLIC_CYCLOOP_SERVER; none = offline.
-        server: q.get("server") || process.env.NEXT_PUBLIC_CYCLOOP_SERVER || undefined,
+        // Multiplayer: `&server=ws://host:8787`, else NEXT_PUBLIC_CYCLOOP_SERVER, else the hosted
+        // server in production builds. `&server=off` (or no URL in dev) = offline.
+        server: serverUrl(q.get("server")),
       });
       instance.run();
       if (process.env.NODE_ENV !== "production") {
@@ -527,4 +528,11 @@ export default function RideClient({ workouts }: { workouts: WorkoutOption[] }) 
       {phase === "summary" && totals && <Summary totals={totals} onDownload={tcx ? onDownload : null} onAgain={onAgain} />}
     </div>
   );
+}
+
+const HOSTED_SERVER = "wss://ws.cycloop.bike";
+
+function serverUrl(param: string | null): string | undefined {
+  if (param === "off") return undefined;
+  return param || process.env.NEXT_PUBLIC_CYCLOOP_SERVER || (process.env.NODE_ENV === "production" ? HOSTED_SERVER : undefined);
 }
