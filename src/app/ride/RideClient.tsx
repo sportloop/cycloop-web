@@ -8,6 +8,9 @@ import { selectCanControlTrainer, selectIsTestDevice } from "@/machines/devices"
 import { selectErgEnabled, selectIsRunning, selectTargetPowerFromSnapshot } from "@/machines/workout";
 import { loadEditorWorkout } from "@/machines/workoutEditor";
 import type { RideTotals } from "@/game/core/recorder";
+import type { GameAudio } from "@/game/audio/GameAudio";
+import { AUDIO_CHANNELS, DEFAULT_AUDIO, loadAudioSettings, saveAudioSettings, type AudioSettings } from "@/game/audio/settings";
+import { unlockAudio } from "@/game/audio/unlock";
 import type { EngineIO, GameEngine, RiderSettings } from "@/game/engine";
 import { CAMERA_MODES, type CameraMode } from "@/game/render/camera";
 import { getWorld } from "@/game/world/island";
@@ -70,6 +73,8 @@ export default function RideClient({ workouts }: { workouts: WorkoutOption[] }) 
   const [tcx, setTcx] = useState<string | null>(null);
   const [session, setSession] = useState(0);
   const hud = useEngineHud(engine);
+  const [audioSettings, setAudioSettings] = useState<AudioSettings>(DEFAULT_AUDIO);
+  const [audio, setAudio] = useState<GameAudio | null>(null);
   const world = useMemo(() => getWorld(), []);
   // The route being ridden (changes on a U-turn); the lobby previews the chosen one.
   const activeRoute = useMemo(() => world.routeById(hud?.routeId ?? settings.routeId), [world, hud?.routeId, settings.routeId]);
@@ -89,8 +94,55 @@ export default function RideClient({ workouts }: { workouts: WorkoutOption[] }) 
     const routeId = resolveRouteId(w, q.get("route") ?? stored.routeId, q.get("dir"));
     setSettings({ ...stored, routeId });
     setFtp(loadFtp());
+    setAudioSettings(loadAudioSettings());
     setLoaded(true);
   }, []);
+
+  // --- Soundtrack -----------------------------------------------------------
+  // Browsers only start audio from a gesture: the first click / key on this
+  // page unlocks the shared context, then the soundtrack (and Tone.js) loads.
+  const audioSettingsRef = useRef(audioSettings);
+  audioSettingsRef.current = audioSettings;
+  useEffect(() => {
+    if (!loaded) return undefined;
+    let created: GameAudio | null = null;
+    let disposed = false;
+    const unlock = () => {
+      window.removeEventListener("pointerdown", unlock, true);
+      window.removeEventListener("keydown", unlock, true);
+      const context = unlockAudio();
+      import("@/game/audio/GameAudio").then(({ GameAudio: Audio }) => {
+        if (disposed) return;
+        created = new Audio(context, audioSettingsRef.current);
+        setAudio(created);
+        if (process.env.NODE_ENV !== "production") (window as unknown as { __cycloopAudio: unknown }).__cycloopAudio = () => created?.now;
+      });
+    };
+    window.addEventListener("pointerdown", unlock, true);
+    window.addEventListener("keydown", unlock, true);
+    return () => {
+      disposed = true;
+      window.removeEventListener("pointerdown", unlock, true);
+      window.removeEventListener("keydown", unlock, true);
+      created?.dispose();
+      setAudio(null);
+    };
+  }, [loaded]);
+
+  useEffect(() => {
+    if (!engine || !audio) return undefined;
+    engine.setAudio(audio);
+    return () => engine.setAudio(null);
+  }, [engine, audio]);
+
+  useEffect(() => {
+    audio?.setPhase(phase);
+  }, [audio, phase]);
+
+  useEffect(() => {
+    audio?.setSettings(audioSettings);
+    if (loaded) saveAudioSettings(audioSettings);
+  }, [audio, audioSettings, loaded]);
 
   // Latest values for the engine's IO callbacks without re-creating it.
   const settingsRef = useRef({ settings, ftp });
@@ -403,6 +455,33 @@ export default function RideClient({ workouts }: { workouts: WorkoutOption[] }) 
                       onChange={(e) => setSettings({ ...settings, bots: Number(e.target.value) })}
                       className="w-full accent-sky-400"
                     />
+                  </label>
+                  <div className="space-y-1.5 border-t border-white/10 pt-2">
+                    <div className="text-[10px] font-black uppercase tracking-[0.2em] text-white/50">Sound</div>
+                    {AUDIO_CHANNELS.map(({ id, label }) => (
+                      <label key={id} className="flex items-center gap-2 text-xs font-bold text-white/70">
+                        <span className="w-24 shrink-0">{label}</span>
+                        <input
+                          type="range"
+                          min={0}
+                          max={100}
+                          step={5}
+                          value={Math.round(audioSettings[id] * 100)}
+                          onChange={(e) => setAudioSettings({ ...audioSettings, [id]: Number(e.target.value) / 100 })}
+                          className="min-w-0 flex-1 accent-emerald-400"
+                        />
+                        <span className="w-8 text-right tabular-nums text-white/50">{Math.round(audioSettings[id] * 100)}</span>
+                      </label>
+                    ))}
+                  </div>
+                  <label className="flex items-center gap-2 text-xs font-bold text-white/70">
+                    <input
+                      type="checkbox"
+                      checked={audioSettings.cadenceTempo}
+                      onChange={(e) => setAudioSettings({ ...audioSettings, cadenceTempo: e.target.checked })}
+                      className="accent-emerald-400"
+                    />
+                    Music tempo follows cadence
                   </label>
                   {isTestDevice && (
                     <div className="text-xs text-yellow-300/90 font-bold">

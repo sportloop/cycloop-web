@@ -5,3 +5,5 @@ public/fallback-development.js
 public/sw.js*
 public/workbox-*.js*
 tsconfig.tsbuildinfo
+# Downloaded audio sources (scripts/audio/import.mjs)
+.cache/

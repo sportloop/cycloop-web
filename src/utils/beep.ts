@@ -1,3 +1,5 @@
+import { unlockAudio } from "@/game/audio/unlock";
+
 let muted = false;
 export function setMuted(value: boolean) {
   muted = value;
@@ -6,12 +8,8 @@ export function isMuted() {
   return muted;
 }
 
-let audioCtx: AudioContext | null = null;
-const getAudioContext = () => {
-  if (audioCtx) return audioCtx;
-  audioCtx = new AudioContext();
-  return audioCtx;
-};
+// One context shared with the ride soundtrack (src/game/audio).
+const getAudioContext = () => unlockAudio();
 
 // --- Singleton guard ---
 
