@@ -3,7 +3,7 @@
  * here, for everyone. `npm run server`, then open
  * `/ride?server=ws://localhost:8787` (or set NEXT_PUBLIC_CYCLOOP_SERVER).
  *
- * Env: PORT (8787), AMBIENT (ambient riders per km of route, 0.15),
+ * Env: PORT (8787), HOST (all interfaces), AMBIENT (ambient riders per km of route, 0.15),
  * STATS (seconds between stats lines, 5; 0 = off).
  */
 import { WebSocketServer, type WebSocket } from "ws";
@@ -12,6 +12,8 @@ import { Room, type RoomClient } from "../src/game/server/room";
 import { getWorld } from "../src/game/world/island";
 
 const PORT = Number(process.env.PORT ?? 8787);
+/** Bind address; behind a tunnel or proxy use 127.0.0.1 so the port isn't reachable from the network. */
+const HOST = process.env.HOST || undefined;
 const AMBIENT = Number(process.env.AMBIENT ?? 0.15);
 const STATS = Number(process.env.STATS ?? 5);
 const TICK_MS = 1000 / 60;
@@ -22,7 +24,7 @@ const world = getWorld();
 const room = new Room(world, { worldId: WORLD_ID, ambientDensity: AMBIENT });
 console.log(`world built in ${Math.round(performance.now() - started)} ms · ${room.ambientCount} ambient riders`);
 
-const wss = new WebSocketServer({ port: PORT, perMessageDeflate: false });
+const wss = new WebSocketServer({ port: PORT, host: HOST, perMessageDeflate: false });
 wss.on("connection", (ws: WebSocket) => {
   let id: string | null = null;
   const client: RoomClient = {
@@ -88,7 +90,7 @@ if (STATS > 0) {
   }, STATS * 1000);
 }
 
-console.log(`cycloop server on ws://localhost:${PORT}`);
+console.log(`cycloop server on ws://${HOST ?? "localhost"}:${PORT}`);
 
 // Exit cleanly (lets `node --cpu-prof` write its profile).
 for (const signal of ["SIGINT", "SIGTERM"] as const) {
