@@ -646,6 +646,30 @@ vec3 kitColor(vec3 base, vec3 alt, float code, vec3 p, vec3 n) {
 }
 `;
 
+/**
+ * Crowd proxies (`render/crowd.ts`) recolour a rider per instance. Per body
+ * vertex: [slot, shade] — slot 1 skin, 2 jersey, 3 shorts, 4 helmet, 5 hair;
+ * 0 keeps the baked colour.
+ */
+export function crowdSlots(style: HairStyle): Float32Array {
+  const t = template(style);
+  const out = new Float32Array(t.count * 2);
+  for (let i = 0; i < t.count; i += 1) {
+    const r = t.region[i];
+    let slot = 0;
+    let k = 1;
+    if (r === R.Skin || r === R.Blush) slot = 1;
+    else if (r === R.SkinShade) (slot = 1), (k = 0.86);
+    else if (r === R.Jersey || r === R.Sleeve || r === R.JerseySolid || r === R.BottleCap) slot = 2;
+    else if (r === R.Shorts) slot = 3;
+    else if (r === R.Helmet) slot = 4;
+    else if (r === R.Hair) slot = 5;
+    out[i * 2] = slot;
+    out[i * 2 + 1] = k;
+  }
+  return out;
+}
+
 let material: THREE.MeshToonMaterial | null = null;
 
 /** Shared rider material: vertex colours + procedural kit patterns. */

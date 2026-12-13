@@ -1,9 +1,9 @@
 import * as THREE from "three";
 import type { RiderProfile, RiderState } from "../core/types";
-import { bikeForRider, colorsForRider, disposeBikeBuild } from "./bikes";
+import { BIKES, bikeForRider, colorsForRider, disposeBikeBuild } from "./bikes";
 import { compactBike, type BikeSkin } from "./bikes/compact";
 import type { BikeAnchors, BikeBuild, BikeCategory } from "./bikes/types";
-import { BONE, DIM, createBody } from "./rider/body";
+import { BONE, DIM, createBody, crowdSlots } from "./rider/body";
 import { hashString, resolveLook, type RiderLook } from "./rider/look";
 import type { BikeLightMounts } from "./systems";
 import { createLabelTexture } from "./textures";
@@ -143,12 +143,50 @@ const lampFrame = new THREE.Matrix4();
  * use the far LOD for far riders.
  */
 const LOD_EXTRAS = 45;
+/** Name label width : height (the texture's aspect). */
+const LABEL_ASPECT = 2.4 / 0.45;
+/** Label anchor above the road (m, for a 178 cm rider): just over a seated rider's helmet. */
+const LABEL_HEIGHT = 1.65;
 const LOD_DETAIL = 55;
 const LOD_FAR = 80;
 const camPos = new THREE.Vector3();
 const meshPos = new THREE.Vector3();
 type Range = { start: number; count: number };
 const setRange = (g: THREE.BufferGeometry, r: Range) => g.setDrawRange(r.start, r.count);
+
+/** Sentinel paint for the crowd template's bike: vertices this colour take the rider's frame / accent. */
+const CROWD_FRAME = "#ff00ff";
+const CROWD_ACCENT = "#00ff00";
+
+/** Static, posed crowd-proxy geometry (see `render/crowd.ts`). */
+export type CrowdBake = {
+  /** One merged far-LOD body + bike per crank phase (evenly spaced over a turn, phase 0 first). */
+  poses: THREE.BufferGeometry[];
+  /** Lamp mounts relative to the rider root for a 178 cm rider. */
+  lights: { front: THREE.Matrix4; rear: THREE.Matrix4; size: number };
+};
+
+/**
+ * Per-instance crowd colours, packed as sRGB 0xRRGGBB in floats (exact up to
+ * 2^24): [skin, jersey, shorts, helmet, hair, bike frame, bike accent, 0].
+ */
+export function crowdColors(profile: RiderProfile, out = new Float32Array(8)) {
+  const a = profile.appearance;
+  const look = resolveLook(profile);
+  const design = bikeForRider(profile.id, a.bikeModel);
+  const bike = a.bikeModel ? { frame: a.bike, accent: a.bikeAccent ?? a.accent } : colorsForRider(profile.id, design);
+  const hex = (h: string) => crowdTmp.set(h).getHex();
+  out[0] = hex(look.skin);
+  out[1] = hex(look.jersey);
+  out[2] = hex(look.shorts);
+  out[3] = hex(look.helmet);
+  out[4] = hex(look.hair);
+  out[5] = hex(bike.frame);
+  out[6] = hex(bike.accent);
+  out[7] = 0;
+  return out;
+}
+const crowdTmp = new THREE.Color();
 
 export class RiderView {
   readonly root = new THREE.Group();
@@ -254,12 +292,107 @@ export class RiderView {
       });
       setOutline(material, { thickness: 0 });
       this.label = new THREE.Sprite(material);
-      this.label.scale.set(2.4, 0.45, 1);
+      this.label.scale.set(0.45 * LABEL_ASPECT, 0.45, 1);
       this.label.position.y = 2.3;
       this.label.renderOrder = 10;
       this.root.add(this.label);
     }
     this.update({ id: profile.id, routeId: "", distance: 0, routeOffset: 0, lateral: 0, speed: 0, power: 0, cadence: 0, heartRate: 0, draft: 0, crank: 0, time: 0 }, 0, 0.8, 0);
+  }
+
+  /**
+   * Bake the crowd proxy: a seated rider pedalling steadily, posed at `frames`
+   * crank phases. Skinning is applied on the CPU to the far LOD of body and
+   * bike, so a crowd rider is a static mesh (instanced, no skeleton).
+   */
+  static bakeCrowd(frames: number): CrowdBake {
+    const profile: RiderProfile = {
+      id: "crowd-template",
+      name: "",
+      kind: "bot",
+      weight: 70,
+      height: 178,
+      appearance: {
+        jersey: "#808080",
+        accent: "#808080",
+        skin: "#c68863",
+        bike: CROWD_FRAME,
+        bikeAccent: CROWD_ACCENT,
+        bikeModel: BIKES[0].id,
+        hairStyle: "short",
+        socks: "#f1f5f9",
+        shoes: "#1f2430",
+        gloves: "#1f2430",
+      },
+    };
+    const view = new RiderView(profile, false);
+    const bodySlots = crowdSlots(view.look.hairStyle);
+    const frame = new THREE.Color(CROWD_FRAME);
+    const accent = new THREE.Color(CROWD_ACCENT);
+    const near = (c: THREE.Color, r: number, g: number, b: number) => Math.abs(c.r - r) + Math.abs(c.g - g) + Math.abs(c.b - b) < 1e-3;
+    const state: RiderState = {
+      id: profile.id, routeId: "", distance: 0, routeOffset: 0, lateral: 0, speed: 10, power: 200, cadence: 90, heartRate: 0, draft: 0, crank: 0, time: 0,
+    };
+    const p = new THREE.Vector3();
+    const q = new THREE.Vector3();
+    const n = new THREE.Vector3();
+    const poses: THREE.BufferGeometry[] = [];
+    for (let k = 0; k < frames; k += 1) {
+      view.crankOffset = 0;
+      view.update({ ...state, crank: (k / frames) * Math.PI * 2 }, 0, 0.8, 0);
+      view.root.updateMatrixWorld(true);
+      const pos: number[] = [];
+      const nrm: number[] = [];
+      const col: number[] = [];
+      const slot: number[] = [];
+      const index: number[] = [];
+      const take = (mesh: THREE.SkinnedMesh, range: Range, slotOf: (i: number, c: THREE.Color) => [number, number]) => {
+        const g = mesh.geometry;
+        const src = g.index!;
+        const P = g.getAttribute("position");
+        const N = g.getAttribute("normal");
+        const C = g.getAttribute("color");
+        const remap = new Map<number, number>();
+        for (let j = range.start; j < range.start + range.count; j += 1) {
+          const i = src.getX(j);
+          let v = remap.get(i);
+          if (v === undefined) {
+            v = pos.length / 3;
+            remap.set(i, v);
+            p.fromBufferAttribute(P, i);
+            n.fromBufferAttribute(N, i);
+            q.copy(p).addScaledVector(n, 0.01);
+            mesh.applyBoneTransform(i, p);
+            mesh.applyBoneTransform(i, q);
+            n.subVectors(q, p).transformDirection(mesh.matrixWorld);
+            p.applyMatrix4(mesh.matrixWorld);
+            pos.push(p.x, p.y, p.z);
+            nrm.push(n.x, n.y, n.z);
+            crowdTmp.fromBufferAttribute(C as THREE.BufferAttribute, i);
+            col.push(crowdTmp.r, crowdTmp.g, crowdTmp.b);
+            slot.push(...slotOf(i, crowdTmp));
+          }
+          index.push(v);
+        }
+      };
+      const bodyLod = view.body.geometry.userData.lod as { full: Range; low: Range };
+      take(view.body, bodyLod.low, (i) => [bodySlots[i * 2], bodySlots[i * 2 + 1]]);
+      if (view.bikeMesh)
+        take(view.bikeMesh, view.bikeSkin.ranges.low, (_i, c) =>
+          near(c, frame.r, frame.g, frame.b) ? [6, 1] : near(c, accent.r, accent.g, accent.b) ? [7, 1] : [0, 1]
+        );
+      const g = new THREE.BufferGeometry();
+      g.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
+      g.setAttribute("normal", new THREE.Float32BufferAttribute(nrm, 3));
+      g.setAttribute("color", new THREE.Float32BufferAttribute(col, 3));
+      g.setAttribute("crowd", new THREE.Float32BufferAttribute(slot, 2));
+      g.setIndex(index);
+      g.computeBoundingSphere();
+      poses.push(g);
+    }
+    const lights = { front: view.lights.front.clone(), rear: view.lights.rear.clone(), size: view.lights.size };
+    view.dispose();
+    return { poses, lights };
   }
 
   /** One-shot gestures, triggered by game events (fist pump after a PB, wave when passing…). */
@@ -619,6 +752,20 @@ export class RiderView {
 
   setLabelVisible(visible: boolean) {
     if (this.label) this.label.visible = visible;
+  }
+
+  /** Label height in world metres (width follows the texture's aspect); see `GameRenderer.placeLabels`. */
+  setLabelSize(height: number) {
+    if (!this.label) return;
+    const s = height;
+    this.label.scale.set(s * LABEL_ASPECT, s, 1);
+    // A fixed height just above a seated rider's helmet (not following the head: steady), whatever the label's size.
+    this.label.position.y = LABEL_HEIGHT * this.model.scale.y + s * 0.6;
+  }
+
+  /** Where the label is anchored (world space), into `out`. */
+  labelAnchor(out: THREE.Vector3) {
+    return this.label ? this.label.getWorldPosition(out) : out.copy(this.root.position);
   }
 
   dispose() {

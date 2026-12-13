@@ -2,13 +2,15 @@ import * as THREE from "three";
 import type { RiderController } from "../core/controllers";
 import type { GameEvent } from "../core/events";
 import type { SegmentDefinition } from "../core/segments";
-import { routePos, type RiderId, type RiderState } from "../core/types";
+import { routePos, type RiderId, type RiderProfile, type RiderState } from "../core/types";
 import type { World } from "../world/island";
 import { WORLD_SIZE } from "../world/island";
 import { smoothstep } from "../core/math";
 import { CameraRig, type CameraMode } from "./camera";
 import { PALETTE } from "./palette";
-import { RiderView } from "./riderModel";
+import { RiderView, crowdColors } from "./riderModel";
+import { CrowdRiders } from "./crowd";
+import { hashString } from "./rider/look";
 import { createRoadLine } from "./road";
 import { createRoadNetwork, updateRoadChunks } from "./roads";
 import { createScenery, updateLods, type Animated, type LodChunk } from "./scenery";
@@ -18,7 +20,7 @@ import { createWater } from "./water";
 import { createEnvironmentState, type EnvironmentState } from "./environment";
 import { SYSTEM_FACTORIES } from "./systemRegistry";
 import { ToonPostPipeline } from "./atmosphere/post";
-import type { FrameContext, RiderSnapshot, WorldSystem } from "./systems";
+import type { BikeLightMounts, FrameContext, RiderSnapshot, WorldSystem } from "./systems";
 import { WorkQueue, installShaderWarmer, installUploader, installWorkQueue, warmShaders } from "./workQueue";
 import { startStreamWorkers, streamWorkers } from "./workers/pool";
 
@@ -43,10 +45,51 @@ const FIRST_FRAME_WAIT = 9000;
 const ISLAND_HEDGE_MS = 600;
 
 /** Owns the three.js scene. Knows nothing about sensors, workouts or React. */
+/** Name labels: riders within this many metres of you… */
+const LABEL_RANGE = 120;
+/** …at most this many at once… */
+const MAX_LABELS = 8;
+/** …this tall on screen (px)… */
+const LABEL_SCREEN_PX = 24;
+/** …and none on riders right under the camera. */
+const LABEL_MIN_CAMERA = 2;
+const LABEL_ASPECT = 2.4 / 0.45;
+/** The labelled set holds this long (s) before it's re-chosen, so labels don't flicker. */
+const LABEL_HOLD = 5;
+/**
+ * Rider detail tiers. The nearest FULL_DETAIL riders (by camera distance) get a
+ * full RiderView (skinned, animated, decals, label); everyone else is a crowd
+ * proxy (`crowd.ts`). A full rider keeps its view until it drops past
+ * KEEP_DETAIL, so riders at the boundary don't flip every frame.
+ */
+const FULL_DETAIL = 24;
+const KEEP_DETAIL = 32;
+/** New RiderViews built per frame (each builds a bike; spread the cost). */
+const VIEWS_PER_FRAME = 2;
+/** Views kept (hidden) after demotion, so a rider drifting back doesn't rebuild. */
+const VIEW_CACHE = 24;
+
+type RiderEntry = {
+  profile: RiderProfile;
+  isLocal: boolean;
+  colors: Float32Array;
+  lights: BikeLightMounts;
+  matrix: THREE.Matrix4;
+  heading: number;
+  d2: number;
+  controller: RiderController | null;
+};
+type Box = { x0: number; x1: number; y0: number; y1: number };
+const overlaps = (a: Box, b: Box) => a.x0 < b.x1 && b.x0 < a.x1 && a.y0 < b.y1 && b.y0 < a.y1;
+
 export class GameRenderer {
   readonly renderer: THREE.WebGLRenderer;
   readonly scene = new THREE.Scene();
   readonly camera: THREE.PerspectiveCamera;
+  private labelTmp = new THREE.Vector3();
+  /** Riders whose name label is shown (see `placeLabels`), and when the set is next re-chosen. */
+  private labelled = new Set<RiderId>();
+  private labelRepickAt = 0;
   readonly rig: CameraRig;
   private water: ReturnType<typeof createWater>;
   /** Terrain beyond the island's square (mainland): quadtree LOD, built lazily. */
@@ -81,7 +124,14 @@ export class GameRenderer {
   private farCull: { object: THREE.Object3D; x: number; z: number; r: number; far: number }[] = [];
   private animated: Animated[] = [];
   private lods: LodChunk[] = [];
+  /** Every rider the renderer knows (full or crowd). */
+  private entries = new Map<RiderId, RiderEntry>();
+  /** Full-detail views: shown (in the scene, `shown`) or cached hidden. */
   private riders = new Map<RiderId, RiderView>();
+  private shown = new Set<RiderId>();
+  private crowd: CrowdRiders | null = null;
+  private placeTmp = new THREE.Object3D();
+  private ranked: RiderEntry[] = [];
   private elapsed = 0;
   private resizeObserver: ResizeObserver;
   /** Screen-space ink, bloom, grading, mist, tilt-shift, FXAA. */
@@ -272,24 +322,193 @@ export class GameRenderer {
     else this.headingOffsets.set(id, yaw);
   }
 
+  /**
+   * Name labels, decluttered for big groups: only riders within 120 m (along
+   * the road on your route, straight-line otherwise), nearest to you first,
+   * at most `MAX_LABELS`, a constant size on screen, and none drawn over
+   * another — a bunch of a hundred shows a handful of readable names, not a
+   * wall of overlapping pills. The set is re-chosen every `LABEL_HOLD`
+   * seconds (keeping who it can); in between, labels only go when their
+   * rider leaves range or the screen.
+   */
+  private placeLabels(focus: RiderState, focusSnap: RiderSnapshot | null, list: RiderSnapshot[]) {
+    const cam = this.camera;
+    cam.updateMatrixWorld();
+    const focusPos = routePos(focus);
+    const f = focusSnap?.position;
+    const viewH = Math.max(1, this.container.clientHeight || 720);
+    const viewW = Math.max(1, this.container.clientWidth || 1280);
+    const unitsPerMetre = 2 * Math.tan(THREE.MathUtils.degToRad(cam.fov / 2));
+    const at = this.labelTmp;
+    const repick = this.elapsed >= this.labelRepickAt;
+    if (repick) this.labelRepickAt = this.elapsed + LABEL_HOLD;
+
+    // Size every eligible label and find where it lands on screen.
+    const candidates: { id: RiderId; view: RiderView; d: number; box: Box }[] = [];
+    for (const snap of list) {
+      const view = this.shown.has(snap.id) ? this.riders.get(snap.id) : undefined;
+      if (!view || !view.showsLabel) continue;
+      const st = snap.state;
+      let d = Infinity;
+      if (st.id !== focus.id) {
+        if (st.routeId === focus.routeId) d = Math.abs(routePos(st) - focusPos);
+        else if (f) d = Math.hypot(snap.position.x - f.x, snap.position.z - f.z);
+      }
+      const camDist = cam.position.distanceTo(view.root.position);
+      let box: Box | null = null;
+      if (d < LABEL_RANGE && camDist >= LABEL_MIN_CAMERA) {
+        // Constant on-screen height: world height grows with camera distance.
+        view.setLabelSize((LABEL_SCREEN_PX / viewH) * camDist * unitsPerMetre);
+        view.root.updateMatrixWorld();
+        view.labelAnchor(at).project(cam);
+        if (at.z <= 1 && at.x >= -1.1 && at.x <= 1.1 && at.y >= -1.1 && at.y <= 1.1) {
+          const cx = ((at.x + 1) / 2) * viewW;
+          const cy = ((1 - at.y) / 2) * viewH;
+          const hw = (LABEL_SCREEN_PX * LABEL_ASPECT) / 2 + 3;
+          const hh = LABEL_SCREEN_PX / 2 + 2;
+          box = { x0: cx - hw, x1: cx + hw, y0: cy - hh, y1: cy + hh };
+        }
+      }
+      if (box) candidates.push({ id: snap.id, view, d, box });
+      else {
+        // Out of range, under the camera or off screen: its label goes now.
+        view.setLabelVisible(false);
+        this.labelled.delete(snap.id);
+      }
+    }
+    for (const id of this.labelled) if (!this.shown.has(id)) this.labelled.delete(id);
+
+    if (repick) {
+      // A new set every LABEL_HOLD seconds, nearest first — but riders already
+      // labelled go first, so a repick only changes what it has to.
+      candidates.sort((a, b) => Number(this.labelled.has(b.id)) - Number(this.labelled.has(a.id)) || a.d - b.d);
+      const placed: Box[] = [];
+      const next = new Set<RiderId>();
+      for (const c of candidates) {
+        if (placed.length >= MAX_LABELS) break;
+        if (placed.some((p) => overlaps(p, c.box))) continue;
+        placed.push(c.box);
+        next.add(c.id);
+      }
+      this.labelled = next;
+    } else if (this.labelled.size < MAX_LABELS) {
+      // Between repicks nobody loses a label, but free slots fill right away
+      // (a rider coming up to you shouldn't wait for the next repick).
+      const placed = candidates.filter((c) => this.labelled.has(c.id)).map((c) => c.box);
+      candidates.sort((a, b) => a.d - b.d);
+      for (const c of candidates) {
+        if (this.labelled.size >= MAX_LABELS) break;
+        if (this.labelled.has(c.id) || placed.some((p) => overlaps(p, c.box))) continue;
+        placed.push(c.box);
+        this.labelled.add(c.id);
+      }
+    }
+    // Between repicks the set holds (riders drift a little; a brief overlap beats labels flickering).
+    for (const c of candidates) c.view.setLabelVisible(this.labelled.has(c.id));
+  }
+
   addRider(controller: RiderController, isLocal: boolean) {
-    if (this.riders.has(controller.profile.id)) return;
-    const view = new RiderView(controller.profile, !isLocal);
-    this.riders.set(controller.profile.id, view);
-    this.scene.add(view.root);
+    const profile = controller.profile;
+    if (this.entries.has(profile.id)) return;
+    const seed = hashString(profile.id);
+    this.entries.set(profile.id, {
+      profile,
+      isLocal,
+      colors: crowdColors(profile),
+      lights: { front: new THREE.Matrix4(), rear: new THREE.Matrix4(), size: 1, pulse: !isLocal && seed % 4 === 1, seed: (seed % 997) / 997 },
+      matrix: new THREE.Matrix4(),
+      heading: 0,
+      d2: 0,
+      controller: null,
+    });
+    // The local rider is always full detail; build it now (no pop-in at start).
+    if (isLocal) this.showView(profile.id);
   }
 
   removeRider(id: RiderId) {
-    const view = this.riders.get(id);
-    if (!view) return;
-    this.scene.remove(view.root);
-    view.dispose();
-    this.riders.delete(id);
+    this.dropView(id);
+    this.entries.delete(id);
     this.snapshots.delete(id);
     this.leans.delete(id);
   }
 
-  private placeRider(view: RiderView, state: RiderState, dt: number) {
+  /** Riders drawn at full detail / as crowd proxies last frame. */
+  get detailCounts() {
+    return { full: this.shown.size, crowd: this.crowd?.size ?? 0, cached: this.riders.size - this.shown.size };
+  }
+
+  private createCrowd() {
+    const crowd = new CrowdRiders(400);
+    this.scene.add(crowd.group);
+    return crowd;
+  }
+
+  private showView(id: RiderId) {
+    let view = this.riders.get(id);
+    if (!view) {
+      const e = this.entries.get(id)!;
+      view = new RiderView(e.profile, !e.isLocal);
+      this.riders.set(id, view);
+    }
+    if (!this.shown.has(id)) {
+      this.shown.add(id);
+      this.scene.add(view.root);
+    }
+    return view;
+  }
+
+  private hideView(id: RiderId) {
+    const view = this.riders.get(id);
+    if (!view || !this.shown.delete(id)) return;
+    this.scene.remove(view.root);
+    view.setLabelVisible(false);
+    this.labelled.delete(id);
+  }
+
+  private dropView(id: RiderId) {
+    const view = this.riders.get(id);
+    if (!view) return;
+    this.hideView(id);
+    view.dispose();
+    this.riders.delete(id);
+  }
+
+  /**
+   * Decide each rider's tier: the focus and local riders, then the nearest
+   * FULL_DETAIL, are full; full riders stay full until past KEEP_DETAIL.
+   */
+  private assignTiers(focusId: RiderId) {
+    const ranked = this.ranked;
+    ranked.sort((a, b) => a.d2 - b.d2);
+    let built = 0;
+    for (let rank = 0; rank < ranked.length; rank += 1) {
+      const e = ranked[rank];
+      const id = e.profile.id;
+      const pinned = e.isLocal || id === focusId;
+      if (this.shown.has(id)) {
+        if (!pinned && rank >= KEEP_DETAIL) this.hideView(id);
+      } else if (pinned || rank < FULL_DETAIL) {
+        if (this.riders.has(id) || pinned || built < VIEWS_PER_FRAME) {
+          if (!this.riders.has(id)) built += 1;
+          this.showView(id);
+        }
+      }
+    }
+    // Trim the hidden-view cache, farthest first.
+    let hidden = this.riders.size - this.shown.size;
+    for (let rank = ranked.length - 1; rank >= 0 && hidden > VIEW_CACHE; rank -= 1) {
+      const id = ranked[rank].profile.id;
+      if (this.riders.has(id) && !this.shown.has(id)) {
+        this.dropView(id);
+        hidden -= 1;
+      }
+    }
+    // Views of riders no longer rendered (left the frame's list) count too.
+    if (hidden > VIEW_CACHE)
+      for (const id of this.riders.keys()) if (!this.shown.has(id) && !this.entries.get(id)?.controller && hidden-- > VIEW_CACHE) this.dropView(id);
+  }
+
+  private placeRider(into: THREE.Object3D, state: RiderState, dt: number) {
     const route = this.world.routeById(state.routeId);
     const pos = routePos(state);
     const s = route.sample(pos, this.sampleTmp);
@@ -328,11 +547,11 @@ export class GameRenderer {
     // Riders roll into a bend over a few tenths of a second.
     st.lean = dt > 0 ? target + (st.lean - target) * Math.exp(-dt * 5) : target;
 
-    view.root.position.set(x, y, z);
+    into.position.set(x, y, z);
     // Pitch follows the road under the wheels: flattens as the bike turns across it.
     const pitch = -Math.atan(grade) * Math.cos(yaw);
     // Heading increasing turns toward local +X (the rider's left): bank that way.
-    view.root.rotation.set(pitch, heading, -st.lean, "YXZ");
+    into.rotation.set(pitch, heading, -st.lean, "YXZ");
     return heading;
   }
 
@@ -353,37 +572,55 @@ export class GameRenderer {
     }
     const list: RiderSnapshot[] = [];
     let focusSnap: RiderSnapshot | null = null;
+    // Place everyone on the road, then rank by camera distance for the detail tiers.
+    const cam = this.camera.position;
+    const place = this.placeTmp;
+    const ranked = this.ranked;
+    ranked.length = 0;
+    for (const e of this.entries.values()) e.controller = null;
     for (const c of riders) {
-      const view = this.riders.get(c.profile.id);
-      if (!view) continue;
-      const heading = this.placeRider(view, c.state, dt);
-      view.update(c.state, dt, c.state.power / Math.max(1, ftpOf(c)), this.world.routeById(c.state.routeId).gradeAt(routePos(c.state)));
-      let snap = this.snapshots.get(c.profile.id);
+      const e = this.entries.get(c.profile.id);
+      if (!e) continue;
+      e.controller = c;
+      e.heading = this.placeRider(place, c.state, dt);
+      place.updateMatrix();
+      e.matrix.copy(place.matrix);
+      e.d2 = place.position.distanceToSquared(cam);
+      ranked.push(e);
+    }
+    this.assignTiers(focus.id);
+    const crowd = (this.crowd ??= this.createCrowd());
+    crowd.begin();
+    for (const e of ranked) {
+      const c = e.controller!;
+      const id = c.profile.id;
+      const scale = c.profile.height / 178;
+      let lights: BikeLightMounts = e.lights;
+      const view = this.shown.has(id) ? this.riders.get(id) : undefined;
+      if (view) {
+        e.matrix.decompose(view.root.position, view.root.quaternion, view.root.scale);
+        view.update(c.state, dt, c.state.power / Math.max(1, ftpOf(c)), this.world.routeById(c.state.routeId).gradeAt(routePos(c.state)));
+        lights = view.lights;
+      } else {
+        const st = c.state;
+        crowd.add(e.matrix, scale, st.crank, st.cadence < 1 || st.power < 5, e.colors);
+        e.lights.size = crowd.lights(e.matrix, scale, e.lights.front, e.lights.rear);
+      }
+      let snap = this.snapshots.get(id);
       if (!snap) {
-        snap = { id: c.profile.id, state: c.state, position: new THREE.Vector3(), heading, isLocal: !view.showsLabel, lights: view.lights };
-        this.snapshots.set(c.profile.id, snap);
+        snap = { id, state: c.state, position: new THREE.Vector3(), heading: e.heading, isLocal: e.isLocal, lights };
+        this.snapshots.set(id, snap);
       }
       snap.state = c.state;
-      snap.position.copy(view.root.position);
-      snap.heading = heading;
+      snap.position.setFromMatrixPosition(e.matrix);
+      snap.heading = e.heading;
+      snap.lights = lights;
       list.push(snap);
       if (c.state.id === focus.id) focusSnap = snap;
     }
-    // Hide labels on distant riders to reduce clutter. Along the road for
-    // riders on your route; riders on other routes (oncoming) by world distance.
-    const focusPos = routePos(focus);
-    const f = focusSnap?.position;
-    for (const snap of list) {
-      const view = this.riders.get(snap.id);
-      if (!view) continue;
-      const st = snap.state;
-      let near: boolean;
-      if (st.routeId === focus.routeId) near = Math.abs(routePos(st) - focusPos) < 120;
-      else near = !!f && (snap.position.x - f.x) ** 2 + (snap.position.z - f.z) ** 2 < 120 * 120;
-      view.setLabelVisible(near && st.id !== focus.id);
-    }
-
+    crowd.end();
     this.rig.update(focus, dt, this.headingOffsets.get(focus.id) ?? 0);
+    this.placeLabels(focus, focusSnap, list);
 
     const p = this.camera.position;
 
@@ -616,6 +853,7 @@ export class GameRenderer {
   dispose() {
     this.resizeObserver.disconnect();
     this.riders.forEach((v) => v.dispose());
+    this.crowd?.dispose();
     this.systems.forEach((s) => s.dispose?.());
     this.terrainStream.dispose();
     this.uploadTarget.dispose();
