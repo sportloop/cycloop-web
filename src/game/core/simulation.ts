@@ -1,4 +1,5 @@
 import type { RiderController, SimulationContext } from "./controllers";
+import { RouteIndex } from "./neighbours";
 import type { Route } from "./route";
 import type { RiderId, RiderState } from "./types";
 
@@ -16,6 +17,7 @@ export class RideSimulation {
   private accumulator = 0;
   private stateView = new Map<RiderId, RiderState>();
   private ctx: SimulationContext;
+  private index: RouteIndex;
 
   /**
    * `route` is the default route; `routes` resolves any other route id riders
@@ -28,7 +30,8 @@ export class RideSimulation {
     oncomingGap?: SimulationContext["oncomingGap"]
   ) {
     const routeOf = (id: string) => (id === route.id ? route : (routes?.(id) ?? route));
-    this.ctx = { route, routeOf, oncomingGap, time: 0, riders: this.stateView };
+    this.index = new RouteIndex(this.stateView, (id) => routeOf(id).length);
+    this.ctx = { route, routeOf, oncomingGap, time: 0, riders: this.stateView, index: this.index };
   }
 
   routeOf(id: string): Route {
@@ -38,11 +41,13 @@ export class RideSimulation {
   add(controller: RiderController) {
     this.controllers.set(controller.profile.id, controller);
     this.stateView.set(controller.profile.id, controller.state);
+    this.index.invalidate();
   }
 
   remove(id: RiderId) {
     this.controllers.delete(id);
     this.stateView.delete(id);
+    this.index.invalidate();
   }
 
   get riders(): ReadonlyMap<RiderId, RiderState> {
@@ -53,8 +58,13 @@ export class RideSimulation {
    * Advance by real elapsed seconds in steps of at most FIXED_DT. The final
    * partial step keeps motion smooth on high refresh-rate displays.
    */
-  advance(seconds: number) {
-    this.accumulator += Math.min(seconds, MAX_FRAME);
+  /**
+   * Advance by real elapsed `seconds` in fixed steps. Long gaps are capped at
+   * `maxFrame` (a backgrounded tab shouldn't fast-forward); the server passes a
+   * bigger cap so its clock keeps up with real time after a stall.
+   */
+  advance(seconds: number, maxFrame = MAX_FRAME) {
+    this.accumulator += Math.min(seconds, maxFrame);
     while (this.accumulator >= FIXED_DT) {
       this.step(FIXED_DT);
       this.accumulator -= FIXED_DT;
@@ -68,6 +78,7 @@ export class RideSimulation {
   step(dt: number) {
     this.time += dt * 1000;
     this.ctx.time = this.time;
+    this.index.invalidate();
     for (const controller of this.controllers.values()) {
       controller.update(dt, this.ctx);
     }

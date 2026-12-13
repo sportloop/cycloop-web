@@ -46,6 +46,15 @@ export type RiderProfile = {
   /** cm — drives aerodynamic drag */
   height: number;
   appearance: RiderAppearance;
+  /** AI riders only: what other clients need to know about them (they can't see the bot's brain). */
+  npc?: NpcInfo;
+};
+
+export type NpcInfo = {
+  /** Pace partner: holds a steady W/kg */
+  pacer: boolean;
+  /** Threshold power (W) */
+  ftp: number;
 };
 
 export type RiderState = {
