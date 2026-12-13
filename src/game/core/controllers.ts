@@ -1,4 +1,5 @@
-import { computeDraft } from "./drafting";
+import { computeDraft, DRAFT_RANGE } from "./drafting";
+import type { RouteIndex } from "./neighbours";
 import { clamp, createRng, damp, loopDelta } from "./math";
 import { GROUP_GAP, Peloton, type BotIntent } from "./peloton";
 import { createPhysicsParams, powerForSpeed, stepSpeed, type PhysicsParams } from "./physics";
@@ -26,7 +27,15 @@ export type SimulationContext = {
   /** Simulation clock, ms */
   time: number;
   riders: ReadonlyMap<RiderId, RiderState>;
+  /** Riders by route, sorted along it (set by `RideSimulation`): look nearby without scanning everyone. */
+  index?: RouteIndex;
 };
+
+const scratch: RiderState[] = [];
+/** Riders on `state`'s route within `behind`..`ahead` metres (a superset; check gaps), or everyone without an index. */
+function ridersNear(ctx: SimulationContext, state: RiderState, behind: number, ahead: number): Iterable<RiderState> {
+  return ctx.index ? ctx.index.near(state, behind, ahead, scratch) : ctx.riders.values();
+}
 
 /**
  * Anything that moves a rider. The simulation doesn't care whether a rider
@@ -102,7 +111,7 @@ abstract class PhysicsRiderController implements RiderController {
     this.params.crr = this.baseCrr * route.rollingAt(routePos(state));
     const input = this.computeInput(dt, ctx);
     const grade = route.gradeAt(routePos(state));
-    const draftTarget = computeDraft(state, ctx.riders.values(), route.length);
+    const draftTarget = computeDraft(state, ridersNear(ctx, state, 0, DRAFT_RANGE), route.length);
     // Draft builds/decays over ~1s rather than snapping.
     state.draft += (draftTarget - state.draft) * damp(2, dt);
     state.power = input.power;
@@ -304,7 +313,8 @@ export class BotController extends PhysicsRiderController {
     let wheel: RiderState | null = null;
     let wheelGap = Infinity;
     let behindGap = Infinity;
-    for (const other of ctx.riders.values()) {
+    // Behind only matters within a group gap (every check on it is < GROUP_GAP).
+    for (const other of ridersNear(ctx, state, GROUP_GAP + 8, WHEEL_RANGE)) {
       if (other.id === state.id || other.routeId !== state.routeId) continue;
       const gap = loopDelta(pos, routePos(other), L);
       if (gap > 0.4 && gap < WHEEL_RANGE && gap < wheelGap && pel.intents.get(other.id) !== "drift") {
@@ -499,7 +509,9 @@ export class BotController extends PhysicsRiderController {
     if (ctx.oncomingGap && ctx.time >= this.nextOncomingCheckAt) {
       this.nextOncomingCheckAt = ctx.time + 400;
       let near = false;
-      for (const other of ctx.riders.values()) {
+      const opposite = ctx.routeOf(state.routeId).oppositeId;
+      const others = ctx.index ? (opposite ? ctx.index.onRoute(opposite) : []) : ctx.riders.values();
+      for (const other of others) {
         if (other.routeId === state.routeId) continue;
         const gap = ctx.oncomingGap(state, other);
         if (gap !== null && gap > -15 && gap < ONCOMING_RANGE) {
@@ -524,7 +536,7 @@ export class BotController extends PhysicsRiderController {
     let blocked = false;
     const L = ctx.routeOf(state.routeId).length;
     const pos = routePos(state);
-    for (const other of ctx.riders.values()) {
+    for (const other of ridersNear(ctx, state, 0, 6)) {
       if (other.id === state.id || other.routeId !== state.routeId) continue;
       const gap = loopDelta(pos, routePos(other), L);
       if (gap > 0 && gap < 6 && Math.abs(other.lateral - this.targetLateral) < 0.9 && other.speed < state.speed - 0.2) {
@@ -605,3 +617,210 @@ export class RemoteRiderController implements RiderController {
     state.time = renderTime;
   }
 }
+
+/**
+ * Keeps a rider going on their last known effort when we stop hearing about
+ * them (connection lost, tab asleep): same power through the same physics,
+ * so they slow on climbs and speed up downhill like they would have.
+ */
+export class EffortReplay {
+  private params: PhysicsParams;
+  private baseCrr: number;
+
+  constructor(profile: RiderProfile) {
+    this.params = createPhysicsParams(profile);
+    this.baseCrr = this.params.crr;
+  }
+
+  step(state: RiderState, power: number, dt: number, ctx: SimulationContext) {
+    const route = ctx.routeOf(state.routeId);
+    const pos = routePos(state);
+    this.params.crr = this.baseCrr * route.rollingAt(pos);
+    const draft = computeDraft(state, ridersNear(ctx, state, 0, DRAFT_RANGE), route.length);
+    state.draft += (draft - state.draft) * damp(2, dt);
+    state.power = power;
+    state.speed = stepSpeed(state.speed, power, route.gradeAt(pos), dt, this.params, state.draft);
+    state.distance += state.speed * dt;
+  }
+}
+
+/**
+ * A rider simulated somewhere else (server AI riders, other players), shown
+ * without rubber-banding:
+ *
+ *  - **Physics first.** Locally they ride the same physics as everyone else on
+ *    their last known effort (power, draft), so they slow on climbs and speed
+ *    up on descents by themselves instead of being dragged along a straight
+ *    line at their last speed.
+ *  - **Expected vs actual.** A snapshot says where the server had them at its
+ *    time `t`. We compare it with where *we* believed they were at `t` (a short
+ *    history, on the server clock), not with a guess about now — so network
+ *    delay and thin update rates don't show up as error.
+ *  - **Corrections through speed only.** The mismatch goes into a pending
+ *    error that's paid off by riding a little faster or slower (at most ~12%
+ *    of speed) over a second or two. Position never jumps and never goes
+ *    backwards; speed mismatches adjust the physics speed (invisible).
+ *
+ * When snapshots stop (connection lost) nothing changes: they keep riding
+ * their last effort until we hear from the server again.
+ */
+export class PredictedRiderController implements RiderController {
+  readonly state: RiderState;
+  /** What the rider is up to (server-side tactic), for pass detection and the HUD. */
+  intent: BotIntent | null = null;
+  private last: RiderState | null = null;
+  private params: PhysicsParams;
+  private baseCrr: number;
+  /** Physics speed (m/s): what their effort gives on this road. */
+  private speed = 0;
+  /** Metres still to make up (+) or give back (−), paid off through speed. */
+  private error = 0;
+  /** Physics speed still to shift by (m/s), eased in over a few frames. */
+  private speedError = 0;
+  /** Correction speed currently applied (m/s); its rate of change is capped (no lurches). */
+  private fix = 0;
+  /** Belief history on the server clock: time, believed distance, physics speed. */
+  private hTime = new Float64Array(HISTORY);
+  private hDist = new Float64Array(HISTORY);
+  private hSpeed = new Float64Array(HISTORY);
+  private hHead = 0;
+  private hCount = 0;
+
+  /** No snapshot for this long (ms): "replaying" their last effort (status only — the physics is the same). */
+  static MAX_EXTRAPOLATION = 1000;
+  /** Further off than this (m) we snap rather than ease (spawns, teleports, reconnects). */
+  static SNAP = 25;
+  /** Time constant (s) for paying off position error. */
+  static CORRECT = 1.5;
+  /** Most the correction may change speed, as a fraction of it (floor 0.6 m/s). */
+  static MAX_CORRECTION = 0.12;
+  /** Fastest the correction may build or fade (m/s²): a gentle surge, never a lurch. */
+  static CORRECTION_ACCEL = 1.5;
+
+  /** `serverNow()`: best estimate of the server clock (ms) right now. */
+  constructor(readonly profile: RiderProfile, routeId: string, private serverNow: () => number) {
+    this.state = createRiderState(profile.id, routeId);
+    this.params = createPhysicsParams(profile);
+    this.baseCrr = this.params.crr;
+  }
+
+  get lastSnapshot(): Readonly<RiderState> | null {
+    return this.last;
+  }
+
+  /** Riding on their last known effort (no recent snapshot)? */
+  get replaying() {
+    return !!this.last && this.serverNow() - this.last.time > PredictedRiderController.MAX_EXTRAPOLATION;
+  }
+
+  /** Position error still being paid off (m, + = they're ahead of where we show them). */
+  get pendingError() {
+    return this.error;
+  }
+
+  /** Profile changed (name, kit, body): physics follows the new weight/height. */
+  updateProfile(profile: Partial<RiderProfile>) {
+    Object.assign(this.profile, profile);
+    this.params = createPhysicsParams(this.profile);
+    this.baseCrr = this.params.crr;
+  }
+
+  push(state: RiderState, intent?: BotIntent | null) {
+    if (this.last && state.time <= this.last.time) return; // out of order / duplicate
+    const prev = this.last;
+    this.last = { ...state };
+    if (intent !== undefined) this.intent = intent;
+    const { state: st } = this;
+    if (!prev || st.routeId !== state.routeId || st.routeOffset !== state.routeOffset || !this.hCount) return this.snap();
+    // Where did we believe they were (and how fast) when the server took this snapshot?
+    const belief = this.beliefAt(state.time);
+    const miss = state.distance - belief.distance;
+    if (Math.abs(this.error + miss) > PredictedRiderController.SNAP) return this.snap();
+    this.error += miss;
+    // Speed: shift the physics by what we got wrong, eased in (see `update`).
+    this.speedError = state.speed - belief.speed;
+    // Re-base the history so later snapshots compare against the corrected belief.
+    for (let i = 0; i < this.hCount; i += 1) {
+      const k = (this.hHead - 1 - i + HISTORY) % HISTORY;
+      if (this.hTime[k] < state.time) break;
+      this.hDist[k] += miss;
+    }
+  }
+
+  /** Jump to the snapshot, carried forward to now (first sight, route change, way off). */
+  private snap() {
+    const s = this.last!;
+    const crank = this.state.crank;
+    Object.assign(this.state, s);
+    const ahead = clamp(this.serverNow() - s.time, 0, PredictedRiderController.MAX_EXTRAPOLATION) / 1000;
+    this.state.distance = s.distance + s.speed * ahead;
+    this.state.crank = crank;
+    this.speed = s.speed;
+    this.error = 0;
+    this.speedError = 0;
+    this.fix = 0;
+    this.hCount = 0;
+  }
+
+  /** Believed distance and physics speed at server time `t` (interpolated; extrapolated past the ends). */
+  private beliefAt(t: number) {
+    const { hTime, hDist, hSpeed } = this;
+    const newest = (this.hHead - 1 + HISTORY) % HISTORY;
+    if (t >= hTime[newest]) return { distance: hDist[newest] + hSpeed[newest] * ((t - hTime[newest]) / 1000), speed: hSpeed[newest] };
+    let later = newest;
+    for (let i = 1; i < this.hCount; i += 1) {
+      const k = (newest - i + HISTORY) % HISTORY;
+      if (hTime[k] <= t) {
+        const f = (t - hTime[k]) / Math.max(1e-6, hTime[later] - hTime[k]);
+        return { distance: hDist[k] + (hDist[later] - hDist[k]) * f, speed: hSpeed[k] + (hSpeed[later] - hSpeed[k]) * f };
+      }
+      later = k;
+    }
+    // Older than the history: run the oldest belief back at its speed.
+    return { distance: hDist[later] - hSpeed[later] * ((hTime[later] - t) / 1000), speed: hSpeed[later] };
+  }
+
+  update(dt: number, ctx: SimulationContext) {
+    const s = this.last;
+    if (!s) return;
+    const { state } = this;
+    if (dt > 0) {
+      // Their effort on this road.
+      const route = ctx.routeOf(state.routeId);
+      const pos = routePos(state);
+      this.params.crr = this.baseCrr * route.rollingAt(pos);
+      state.draft += (s.draft - state.draft) * damp(3, dt);
+      this.speed = stepSpeed(this.speed, s.power, route.gradeAt(pos), dt, this.params, state.draft);
+      const ds = this.speedError * damp(8, dt);
+      this.speed = Math.max(0, this.speed + ds);
+      this.speedError -= ds;
+      // Pay off the error through speed, gently, never backwards.
+      const { CORRECT, MAX_CORRECTION, CORRECTION_ACCEL } = PredictedRiderController;
+      const limit = Math.max(0.6, this.speed * MAX_CORRECTION);
+      const want = clamp(this.error / CORRECT, -limit, limit);
+      const step = CORRECTION_ACCEL * dt;
+      this.fix += clamp(want - this.fix, -step, step);
+      const shown = Math.max(0, this.speed + this.fix);
+      const applied = (shown - this.speed) * dt;
+      this.error -= applied;
+      state.speed = shown;
+      state.distance += shown * dt;
+      state.lateral += (s.lateral - state.lateral) * damp(3, dt);
+    }
+    state.power = s.power;
+    state.cadence = s.cadence;
+    state.heartRate = s.heartRate;
+    state.crank = (state.crank + (state.cadence / 60) * Math.PI * 2 * dt) % (Math.PI * 2);
+    state.time = ctx.time;
+    // Remember what we believe (shown + still owed), on the server clock.
+    const k = this.hHead;
+    this.hTime[k] = this.serverNow();
+    this.hDist[k] = state.distance + this.error;
+    this.hSpeed[k] = this.speed;
+    this.hHead = (k + 1) % HISTORY;
+    this.hCount = Math.min(HISTORY, this.hCount + 1);
+  }
+}
+
+/** Belief samples kept per predicted rider (one a frame: ~2 s at 60 fps). */
+const HISTORY = 128;

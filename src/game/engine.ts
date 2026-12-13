@@ -11,8 +11,8 @@ import { SegmentTracker, type SegmentEffort } from "./core/segments";
 import { TrainerController, type TrainerCommand, type TrainerMode, type TrainerSettings } from "./core/trainerControl";
 import { routePos, type RiderAppearance, type RiderId, type SensorInput } from "./core/types";
 import type { Route } from "./core/route";
-import { GameSession } from "./net/session";
-import { OfflineTransport, type Transport } from "./net/transport";
+import { GameSession, type ConnectionState } from "./net/session";
+import { OfflineTransport, WebSocketTransport, type Transport } from "./net/transport";
 import type { CameraMode } from "./render/camera";
 import { GameRenderer } from "./render/GameRenderer";
 import { CALLOUT_TTL, formatDuration, ordinal } from "./hud/format";
@@ -104,6 +104,8 @@ function crossedLapPoint(from: number, to: number, target: number, length: numbe
 
 export type HudState = {
   started: boolean;
+  /** Multiplayer connection (`offline`: single player). */
+  connection: ConnectionState;
   /** The route you're riding now (changes on a U-turn). */
   routeId: string;
   routeName: string;
@@ -210,11 +212,11 @@ export class GameEngine {
     options: {
       bots: number;
       transport?: Transport;
+      /** Game server (ws:// URL): AI riders are simulated there, shared with everyone on it. */
+      server?: string;
       quality?: "high" | "low";
       /** Start route id (default: the world's default route). */
       routeId?: string;
-      /** AI riders coming the other way (dev/testing). */
-      oncomingBots?: number;
     }
   ) {
     this.settings = settings;
@@ -230,17 +232,20 @@ export class GameEngine {
         height: settings.height,
         appearance: settings.appearance,
       },
-      transport: options.transport ?? new OfflineTransport(),
+      transport: options.transport ?? (options.server ? new WebSocketTransport(options.server) : new OfflineTransport()),
       bots: options.bots,
       startDistance: 8,
       routeId: options.routeId,
-      oncomingBots: options.oncomingBots,
     });
     this.renderer = new GameRenderer(container, this.world, this.world.segments, options.quality, this.session.routeId);
     for (const c of this.session.controllers) this.renderer.addRider(c, c === this.session.local);
     this.unsubscribeSession = this.session.subscribe({
       riderAdded: (c) => this.renderer.addRider(c, false),
       riderRemoved: (id) => this.renderer.removeRider(id),
+      riderChanged: (c) => {
+        this.renderer.removeRider(c.profile.id);
+        this.renderer.addRider(c, false);
+      },
     });
     this.segments = this.trackerFor(this.localRoute());
     this.coverage = loadCoverage(this.world.roads);
@@ -307,6 +312,7 @@ export class GameEngine {
       this.renderer.removeRider(local.profile.id);
       this.renderer.addRider(local, true);
     }
+    if (looksChanged || prev.weight !== settings.weight || prev.name !== settings.name) this.session.updateProfile();
   }
 
   updateTrainerSettings(s: Partial<TrainerSettings>) {
@@ -316,11 +322,6 @@ export class GameEngine {
 
   setBotCount(n: number) {
     this.session.setBotCount(n);
-  }
-
-  /** Dev/testing: AI riders on the opposite-direction route. */
-  setOncomingBotCount(n: number) {
-    this.session.setOncomingBotCount(n);
   }
 
   /** The route the local rider is on now. */
@@ -423,6 +424,7 @@ export class GameEngine {
     const routeId = local.state.routeId;
     const opposite = this.world.routeById(routeId).oppositeId;
     if (withBots) {
+      this.session.bringBunch();
       for (const c of this.session.controllers) {
         if (!(c instanceof BotController)) continue;
         // Same road the other way: its distance axis runs backwards.
@@ -582,8 +584,7 @@ export class GameEngine {
   }
 
   private isPacer(id: RiderId) {
-    const c = this.session.sim.controllers.get(id);
-    return c instanceof BotController && c.personality.steady;
+    return this.session.sim.controllers.get(id)?.profile.npc?.pacer ?? false;
   }
 
   /** Roads ridden (any route, either way) and the ride-every-road achievement. */
@@ -727,7 +728,7 @@ export class GameEngine {
     for (const id of this.tracks.keys()) if (!this.session.sim.controllers.has(id)) this.tracks.delete(id);
 
     // Group events from the peloton (bots' tactics + group detection).
-    for (const e of peloton.drain()) {
+    for (const e of this.session.drainEvents()) {
       this.events.push(e);
       if (!riding) continue;
       if (e.type === "attack") {
@@ -798,7 +799,7 @@ export class GameEngine {
 
   private ftpOf(c: RiderController) {
     if (c === this.session.local) return this.settings.ftp;
-    if (c instanceof BotController) return c.personality.wkg * c.profile.weight * 1.15;
+    if (c.profile.npc) return c.profile.npc.ftp;
     return 3 * c.profile.weight;
   }
 
@@ -836,7 +837,7 @@ export class GameEngine {
         timeGap: gap / refSpeed,
         wkg: c.state.power / c.profile.weight,
         power: c.state.power,
-        isPacer: c instanceof BotController && c.personality.steady,
+        isPacer: c.profile.npc?.pacer ?? false,
       });
     }
     nearby.sort((a, b) => b.gap - a.gap);
@@ -844,6 +845,7 @@ export class GameEngine {
     const active = this.turn ? null : this.segments.current(pos, this.elapsed);
     const hud: HudState = {
       started: this.started,
+      connection: this.session.connection,
       routeId: route.id,
       routeName: route.name,
       canUTurn: this.canUTurn,

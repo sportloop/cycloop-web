@@ -186,13 +186,12 @@ export default function RideClient({ workouts }: { workouts: WorkoutOption[] }) 
       if (disposed || !containerRef.current) return;
       const { settings: s, ftp: f } = settingsRef.current;
       const q = new URLSearchParams(window.location.search);
-      // Dev: `&oncoming=N` adds AI riders coming the other way.
-      const oncoming = process.env.NODE_ENV !== "production" ? Number(q.get("oncoming") ?? 0) || 0 : 0;
       instance = new Engine(containerRef.current, io, toRiderSettings(s, f), { difficulty: s.difficulty }, {
         bots: s.bots,
         quality: s.quality,
         routeId: s.routeId,
-        oncomingBots: oncoming,
+        // Multiplayer (PoC): `&server=ws://host:8787`, else NEXT_PUBLIC_CYCLOOP_SERVER; none = offline.
+        server: q.get("server") || process.env.NEXT_PUBLIC_CYCLOOP_SERVER || undefined,
       });
       instance.run();
       if (process.env.NODE_ENV !== "production") {
@@ -416,6 +415,11 @@ export default function RideClient({ workouts }: { workouts: WorkoutOption[] }) 
               <SegmentBanner hud={hud} />
               {paused && (
                 <div className={`${glass} rounded-2xl px-5 py-2 text-sm font-black uppercase tracking-[0.25em]`}>Paused</div>
+              )}
+              {hud.connection === "reconnecting" && (
+                <div className={`${glass} rounded-xl px-3 py-1.5 text-xs font-bold text-amber-300`} title="Riders keep their last effort until the server is back">
+                  Reconnecting…
+                </div>
               )}
             </div>
             <div className="hidden lg:flex flex-col items-end gap-3">

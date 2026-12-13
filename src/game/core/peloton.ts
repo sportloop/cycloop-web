@@ -39,13 +39,17 @@ export type PelotonCourse = { length: number; segments: readonly SegmentDefiniti
 type Course = { length: number; kom: SegmentDefinition | null; sprint: SegmentDefinition | null };
 
 type RiderMemory = {
-  /** Mates from the last time this rider rode in a group of 3+ */
+  /**
+   * The group (front to back, *including this rider*) from the last time
+   * they rode in a group of 3+. Shared by every member — copying it per
+   * rider is O(n²) in a big bunch.
+   */
   mates: RiderId[] | null;
   matesAt: number;
   droppedAt: number;
   formedAt: number;
-  /** Who they were with when we last announced their group */
-  formedWith: RiderId[];
+  /** The announced group they were in (`formations` counter), 0 = none */
+  formation: number;
 };
 
 /**
@@ -71,6 +75,7 @@ export class Peloton {
   private lastSync = -1;
   private nextRegroupAt = 0;
   private lastFormedAt = -Infinity;
+  private formations = 0;
   lastAttackAt = -Infinity;
   readonly kom: SegmentDefinition | null;
   readonly sprint: SegmentDefinition | null;
@@ -223,7 +228,7 @@ export class Peloton {
   private remember(id: RiderId): RiderMemory {
     let m = this.memory.get(id);
     if (!m) {
-      m = { mates: null, matesAt: -Infinity, droppedAt: -Infinity, formedAt: -Infinity, formedWith: [] };
+      m = { mates: null, matesAt: -Infinity, droppedAt: -Infinity, formedAt: -Infinity, formation: 0 };
       this.memory.set(id, m);
     }
     return m;
@@ -235,7 +240,7 @@ export class Peloton {
       for (const id of group.ids) {
         const mem = this.remember(id);
         if (group.ids.length >= 3) {
-          mem.mates = group.ids.filter((x) => x !== id);
+          mem.mates = group.ids;
           mem.matesAt = time;
           continue;
         }
@@ -249,6 +254,7 @@ export class Peloton {
         let front: RiderId | null = null;
         let nearest = Infinity;
         for (const mateId of mem.mates) {
+          if (mateId === id) continue;
           const mate = riders.get(mateId);
           if (!mate || mate.routeId !== me.routeId) continue; // turned round / other road
           const gap = wrap(routePos(mate) - myPos, L);
@@ -257,7 +263,7 @@ export class Peloton {
           if (gap < nearest) nearest = gap;
           if (!front || wrap(routePos(mate) - routePos(riders.get(front)!), L) < L / 2) front = mateId;
         }
-        const myMatesHere = group.ids.filter((x) => mem.mates!.includes(x)).length;
+        const myMatesHere = group.ids.filter((x) => x !== id && mem.mates!.includes(x)).length;
         if (
           front &&
           nearest > DROP_GAP &&
@@ -283,17 +289,24 @@ export class Peloton {
       if (group.ids.length < 3) continue;
       // Only announce genuinely new bunches, not the same riders re-touching
       // wheels after a gap opened and closed.
+      // How many of this group were announced together before (per announcement)?
+      const together = new Map<number, number>();
+      for (const id of group.ids) {
+        const f = this.remember(id).formation;
+        if (f) together.set(f, (together.get(f) ?? 0) + 1);
+      }
       let fresh = 0;
       for (const id of group.ids) {
         const mem = this.remember(id);
-        const known = mem.formedWith.filter((x) => group.ids.includes(x)).length;
+        const known = mem.formation ? together.get(mem.formation)! - 1 : 0;
         if (time - mem.formedAt > 240000 || known * 2 < group.ids.length - 1) fresh += 1;
       }
       if (fresh * 2 < group.ids.length) continue;
+      const formation = ++this.formations;
       for (const id of group.ids) {
         const mem = this.remember(id);
         mem.formedAt = time;
-        mem.formedWith = group.ids.filter((x) => x !== id);
+        mem.formation = formation;
       }
       this.lastFormedAt = time;
       this.emit({ type: "group-formed", riderIds: [...group.ids] });
